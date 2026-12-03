@@ -42,16 +42,15 @@ func NewAPIClient(apiToken string) *APIClient {
 
 // ProblemDetails represents an RFC 7807 Problem Details error response.
 type ProblemDetails struct {
-	Type       string          `json:"type"`
-	Title      string          `json:"title"`
-	Status     int             `json:"status"`
-	Detail     string          `json:"detail"`
-	Code       string          `json:"code"`
-	Instance   string          `json:"instance"`
-	RequestID  string          `json:"requestId"`
-	Timestamp  string          `json:"timestamp"`
-	Errors     []ProblemDetail `json:"errors,omitempty"`
-	RetryAfter *int            `json:"-"` // extracted from Retry-After header
+	Type      string          `json:"type"`
+	Title     string          `json:"title"`
+	Status    int             `json:"status"`
+	Detail    string          `json:"detail"`
+	Code      string          `json:"code"`
+	Instance  string          `json:"instance"`
+	RequestID string          `json:"requestId"`
+	Timestamp string          `json:"timestamp"`
+	Errors    []ProblemDetail `json:"errors,omitempty"`
 }
 
 // ProblemDetail represents a field-level error in ProblemDetails.
