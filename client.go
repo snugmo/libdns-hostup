@@ -183,7 +183,6 @@ func parseRetryAfter(header http.Header) time.Duration {
 	return 1 * time.Second // default retry delay
 }
 
-
 // checkResponse checks the HTTP response and returns an error if it's not successful.
 func checkResponse(resp *http.Response) error {
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
