@@ -4,7 +4,7 @@
 
 Standalone libdns DNS provider for **HostUp** (hostup.se). Implements all four libdns interfaces (`RecordGetter`, `RecordAppender`, `RecordSetter`, `RecordDeleter`) via the HostUp API. Used by `github.com/caddy-dns/hostup` as the underlying DNS provider.
 
-**Status**: Complete. 58 unit tests, 14 integration tests against real HostUp API via `-tags=integration`.
+**Status**: Complete. 62 unit tests, 14 integration tests against real HostUp API via `-tags=integration`.
 
 ## Commands
 
@@ -14,21 +14,21 @@ Standalone libdns DNS provider for **HostUp** (hostup.se). Implements all four l
 | Vet | `go vet ./...` |
 | Format | `gofmt -w .` |
 | Tidy deps | `go mod tidy` |
-| Test | `go test -v ./...` (58 tests, ~0.7s) |
+| Test | `go test -v ./...` (62 tests, ~0.8s) |
 | Integration | `HOSTUP_API_TOKEN=xxx go test -v -tags=integration ./...` (14 tests, ~60s) |
 | Lint | `/go/bin/golangci-lint run` (v2.15.0, go1.27.4) |
 
 ## Architecture
 
-Go module (~2499 lines total, ~1671 lines of tests):
+Go module (~2676 lines total, ~1821 lines of tests):
 
 | File | Lines | Purpose |
 |------|-------|---------|
-| `provider.go` | 218 | Standalone `Provider` struct with `APIToken`/`*APIClient` fields; `ensureClient()` for lazy init; all 4 libdns interface methods; `findMatchingRecord()`/`findMatchingRecords()` helpers (dot-insensitive name match); interface guards |
-| `client.go` | 203 | `APIClient` — HTTP client with Bearer auth, JSON handling, retry logic (429/5xx), RFC 7807 `ProblemDetails` errors |
+| `provider.go` | 223 | Standalone `Provider` struct with `APIToken`/`*APIClient` fields; `ensureClient()` for lazy init; all 4 libdns interface methods; `findMatchingRecord()`/`findMatchingRecords()` share the MX-aware `matchesStoredRecord()` predicate (dot-insensitive name match); interface guards |
+| `client.go` | 225 | `APIClient` — HTTP client with Bearer auth, JSON handling, retry logic (429/5xx, body rebuilt per attempt via `resetBody()`), RFC 7807 `ProblemDetails` errors |
 | `records.go` | 241 | Record type mapping: `toLibdnsRecord()` returns type-specific structs (Address, TXT, CNAME, MX, etc.); `toHostupRecord()` with type-switch; `parseIP()`, `parseSRV()`, `parseCAA()`, `parseMXValue()` helpers; `hostupRecord` API struct |
-| `zone.go` | 166 | `normalizeZone()` canonicalization; zone resolution (`getZoneID()` with in-memory cache), CRUD: `getRecords()`, `createRecord()`, `updateRecord()`, `deleteRecord()` |
-| `*_test.go` | 1153 | Unit tests with `httptest.Server` mocks (58 tests total) |
+| `zone.go` | 166 | `normalizeZone()` canonicalization; zone resolution (`getZoneID()` with in-memory cache, URL-encoded query), CRUD: `getRecords()`, `createRecord()`, `updateRecord()`, `deleteRecord()` |
+| `*_test.go` | 1303 | Unit tests with `httptest.Server` mocks (62 tests total) |
 | `integration_test.go` | 518 | Integration tests against real HostUp API (14 tests, `-tags=integration`) |
 
 ### Dependency chain
