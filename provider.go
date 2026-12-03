@@ -169,25 +169,29 @@ func normalizeName(name string) string {
 	return strings.TrimSuffix(name, ".")
 }
 
+// matchesStoredRecord reports whether a stored record matches the target:
+// same type, name (ignoring a single trailing dot), and value. MX values
+// are compared target-to-target, because stored values hold the bare
+// target while RR().Data holds "priority target".
+func matchesStoredRecord(stored *hostupRecord, rr libdns.RR, targetName string) bool {
+	if stored.Type != rr.Type || normalizeName(stored.Name) != normalizeName(targetName) {
+		return false
+	}
+	if rr.Type == "MX" {
+		if _, target, ok := parseMXValue(rr.Data); ok {
+			return stored.Value == target
+		}
+	}
+	return stored.Value == rr.Data
+}
+
 // findMatchingRecord finds the first record matching name, type, and value.
 func findMatchingRecord(existing []hostupRecord, target libdns.Record, zone string) *hostupRecord {
 	rr := target.RR()
 	targetName := libdns.AbsoluteName(rr.Name, zone)
 	for i := range existing {
-		r := &existing[i]
-		if r.Type == rr.Type && normalizeName(r.Name) == normalizeName(targetName) {
-			// For MX records, compare value without priority
-			if r.Type == "MX" {
-				if _, val, ok := parseMXValue(rr.Data); ok {
-					if r.Value == val {
-						return r
-					}
-				} else if r.Value == rr.Data {
-					return r
-				}
-			} else if r.Value == rr.Data {
-				return r
-			}
+		if matchesStoredRecord(&existing[i], rr, targetName) {
+			return &existing[i]
 		}
 	}
 	return nil
@@ -199,11 +203,8 @@ func findMatchingRecords(existing []hostupRecord, target libdns.Record, zone str
 	targetName := libdns.AbsoluteName(rr.Name, zone)
 	var matches []hostupRecord
 	for i := range existing {
-		r := &existing[i]
-		if r.Type == rr.Type && normalizeName(r.Name) == normalizeName(targetName) {
-			if r.Value == rr.Data {
-				matches = append(matches, *r)
-			}
+		if matchesStoredRecord(&existing[i], rr, targetName) {
+			matches = append(matches, existing[i])
 		}
 	}
 	return matches

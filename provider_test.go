@@ -331,3 +331,79 @@ func TestFindMatchingRecord_TrailingDotZone(t *testing.T) {
 		t.Errorf("match ID = %q, want %q", match.ID, "rec_2")
 	}
 }
+
+// TestFindMatchingRecords_MX is a regression test: DeleteRecords matches
+// through findMatchingRecords, which compared the stored MX value (bare
+// target) against RR().Data ("priority target") and never matched, so MX
+// records could be set but never deleted. Stored and target now compare
+// target-to-target.
+func TestFindMatchingRecords_MX(t *testing.T) {
+	p := 10
+	existing := []hostupRecord{
+		{ID: "rec_mx", Type: "MX", Name: "example.com", Value: "mail.example.com", Priority: &p, TTL: 300},
+	}
+
+	// Apex record: empty name resolves to the zone itself.
+	target := libdns.MX{Preference: 10, Target: "mail.example.com"}
+	matches := findMatchingRecords(existing, target, "example.com")
+	if len(matches) != 1 {
+		t.Fatalf("got %d matches, want 1", len(matches))
+	}
+	if matches[0].ID != "rec_mx" {
+		t.Errorf("match ID = %q, want %q", matches[0].ID, "rec_mx")
+	}
+
+	// A different target must not match, even with the same name.
+	target2 := libdns.MX{Preference: 10, Target: "other.example.com"}
+	if got := findMatchingRecords(existing, target2, "example.com"); len(got) != 0 {
+		t.Errorf("expected no match for different target, got %+v", got)
+	}
+}
+
+// TestDeleteRecords_MX is the end-to-end regression test for the same bug:
+// an MX record stored with a bare target and a separate priority field must
+// be found and deleted when the caller passes a libdns.MX.
+func TestDeleteRecords_MX(t *testing.T) {
+	p := 10
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dns-zones":
+			_ = json.NewEncoder(w).Encode(hostupZonesResponse{
+				Data: []hostupZone{{ID: "zone_123", Name: "example.com"}},
+			})
+		case "/dns-zones/zone_123/records":
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(hostupRecordsResponse{
+					Zone: hostupZone{ID: "zone_123", Name: "example.com"},
+					Records: []hostupRecord{
+						{ID: "rec_mx", Type: "MX", Name: "example.com", Value: "mail.example.com", Priority: &p, TTL: 300},
+					},
+				})
+			}
+		case "/dns-zones/zone_123/records/rec_mx":
+			if r.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusNoContent)
+			}
+		default:
+			t.Errorf("unexpected path: %s method: %s", r.URL.Path, r.Method)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	prov := &Provider{APIToken: "test-token"}
+	prov.client = NewAPIClient("test-token")
+	prov.client.baseURL = server.URL
+
+	records := []libdns.Record{
+		libdns.MX{Preference: 10, Target: "mail.example.com"},
+	}
+
+	deleted, err := prov.DeleteRecords(context.Background(), "example.com", records)
+	if err != nil {
+		t.Fatalf("DeleteRecords() error = %v", err)
+	}
+	if len(deleted) != 1 {
+		t.Fatalf("got %d deleted records, want 1", len(deleted))
+	}
+}
