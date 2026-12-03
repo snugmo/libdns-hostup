@@ -1,5 +1,8 @@
 version: 2
 
+formatters:
+  # gofmt: keeps the tree gofmt-clean in CI (runs on all files including tests).
+  enable: [gofmt]
 linters:
   enable:
     - errcheck
