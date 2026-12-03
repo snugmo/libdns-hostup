@@ -268,7 +268,9 @@ func TestIntegration_CreateDeleteMX(t *testing.T) {
 	}
 
 	name := uniqueName("mx-integration")
-	target := "mail.example.com"
+	// HostUp rejects MX records whose target has no A/AAAA address
+	// (400 invalid_request), so use a known-resolvable external target.
+	target := "aspmx.l.google.com"
 	priority := 10
 
 	rec := hostupRecord{
