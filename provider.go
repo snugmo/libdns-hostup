@@ -151,7 +151,11 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 	return deleted, nil
 }
 
-// ensureClient lazily initializes the APIClient using [sync.Once] semantics.
+// ensureClient lazily initializes the APIClient on first use.
+//
+// It is not safe for concurrent use: the nil check and assignment are not
+// synchronized, so callers must not invoke Provider methods concurrently
+// before the first call completes.
 func (p *Provider) ensureClient() error {
 	if p.client != nil {
 		return nil
