@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,6 +34,47 @@ func getTestDomain(t *testing.T) string {
 
 func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
+}
+
+// cleanupRecords registers a t.Cleanup hook that deletes every record in
+// the zone whose name contains the (unique) test name, so a mid-test
+// failure leaves nothing behind. On the success path the test's own
+// deletes already ran and the sweep is a no-op. Transient API errors
+// (the zone rate-limits under burst load) are retried, and a zone that
+// is not provably clean after all attempts fails the test.
+func cleanupRecords(t *testing.T, client *APIClient, ctx context.Context, zoneID, name string) {
+	t.Helper()
+	t.Cleanup(func() {
+		var left int
+		for attempt := range 3 {
+			if attempt > 0 {
+				time.Sleep(500 * time.Millisecond)
+			}
+			records, err := client.getRecords(ctx, zoneID)
+			if err != nil {
+				t.Logf("cleanup attempt %d: getRecords: %v", attempt+1, err)
+				continue
+			}
+			left = 0
+			for i := range records {
+				if !strings.Contains(records[i].Name, name) {
+					continue
+				}
+				left++
+				if err := client.deleteRecord(ctx, zoneID, records[i].ID); err != nil {
+					t.Logf("cleanup attempt %d: delete %s: %v", attempt+1, records[i].ID, err)
+				}
+			}
+			if left == 0 {
+				return
+			}
+		}
+		if left > 0 {
+			t.Errorf("cleanup: %d record(s) matching %q still present after 3 attempts", left, name)
+		} else {
+			t.Errorf("cleanup: could not verify the zone is clean (getRecords failed on every attempt)")
+		}
+	})
 }
 
 func TestIntegration_ZoneResolution(t *testing.T) {
@@ -82,6 +124,7 @@ func TestIntegration_CreateAndDeleteTXT(t *testing.T) {
 	}
 
 	name := uniqueName("_integration")
+	cleanupRecords(t, client, ctx, zoneID, name)
 	testValue := fmt.Sprintf("test-%d", time.Now().Unix())
 
 	// Create TXT record
@@ -141,6 +184,7 @@ func TestIntegration_CreateUpdateDeleteTXT(t *testing.T) {
 	}
 
 	name := uniqueName("_integration")
+	cleanupRecords(t, client, ctx, zoneID, name)
 	originalValue := fmt.Sprintf("original-%d", time.Now().Unix())
 	updatedValue := fmt.Sprintf("updated-%d", time.Now().Unix())
 
@@ -198,6 +242,7 @@ func TestIntegration_CreateDeleteA(t *testing.T) {
 	}
 
 	name := uniqueName("a-integration")
+	cleanupRecords(t, client, ctx, zoneID, name)
 	ip := "203.0.113.42" // TEST-NET-3
 
 	rec := hostupRecord{
@@ -235,6 +280,7 @@ func TestIntegration_CreateDeleteCNAME(t *testing.T) {
 	}
 
 	name := uniqueName("cname-integration")
+	cleanupRecords(t, client, ctx, zoneID, name)
 	target := "example.com"
 
 	rec := hostupRecord{
@@ -268,6 +314,7 @@ func TestIntegration_CreateDeleteMX(t *testing.T) {
 	}
 
 	name := uniqueName("mx-integration")
+	cleanupRecords(t, client, ctx, zoneID, name)
 	// HostUp rejects MX records whose target has no A/AAAA address
 	// (400 invalid_request), so use a known-resolvable external target.
 	target := "aspmx.l.google.com"
@@ -325,6 +372,11 @@ func TestIntegration_ProviderAppendDeleteTXT(t *testing.T) {
 
 	ctx := context.Background()
 	name := uniqueName("_prov")
+	zoneID, err := client.getZoneID(ctx, getTestDomain(t))
+	if err != nil {
+		t.Fatalf("getZoneID error: %v", err)
+	}
+	cleanupRecords(t, client, ctx, zoneID, name)
 	testValue := fmt.Sprintf("prov-%d", time.Now().Unix())
 
 	// Append
@@ -365,6 +417,11 @@ func TestIntegration_ProviderSetRecords(t *testing.T) {
 
 	ctx := context.Background()
 	name := uniqueName("_set")
+	zoneID, err := client.getZoneID(ctx, getTestDomain(t))
+	if err != nil {
+		t.Fatalf("getZoneID error: %v", err)
+	}
+	cleanupRecords(t, client, ctx, zoneID, name)
 	value1 := fmt.Sprintf("set1-%d", time.Now().Unix())
 	value2 := fmt.Sprintf("set2-%d", time.Now().Unix())
 
@@ -406,10 +463,34 @@ func TestIntegration_ProviderSetRecords(t *testing.T) {
 	}
 	t.Logf("SetRecords updated: %s %s", set2[0].RR().Name, set2[0].RR().Data)
 
+	// The update must have happened in place: exactly one record for this
+	// name, carrying the new value. An implementation that matches on the
+	// value would have created a second record and left the old value
+	// behind.
+	after, err := client.getRecords(ctx, zoneID)
+	if err != nil {
+		t.Fatalf("getRecords after update error: %v", err)
+	}
+	var forName []hostupRecord
+	for _, r := range after {
+		if strings.Contains(r.Name, name) {
+			forName = append(forName, r)
+		}
+	}
+	if len(forName) != 1 {
+		t.Fatalf("expected exactly 1 record for %s, got %d", name, len(forName))
+	}
+	if forName[0].Value != value2 {
+		t.Errorf("record value = %q, want %q", forName[0].Value, value2)
+	}
+
 	// Cleanup
-	_, err = provider.DeleteRecords(ctx, getTestDomain(t), set2)
+	deleted, err := provider.DeleteRecords(ctx, getTestDomain(t), set2)
 	if err != nil {
 		t.Fatalf("DeleteRecords error: %v", err)
+	}
+	if len(deleted) != 1 {
+		t.Fatalf("DeleteRecords deleted %d records, want 1", len(deleted))
 	}
 	t.Logf("Cleaned up SetRecords test records")
 }
@@ -473,10 +554,13 @@ func TestIntegration_APIResponseStructure(t *testing.T) {
 }
 
 // TestIntegration_ProviderACMETrailingDotZone mirrors certmagic's exact
-// DNS-01 path: the zone is passed with the trailing dot that a public SOA
-// lookup produces. Append must create the record and the subsequent
-// DeleteRecords with the same dotted zone must remove it. Before the fix
-// the delete silently matched nothing, leaving the record behind.
+// DNS-01 path, including renewal: the zone is passed with the trailing
+// dot that a public SOA lookup produces. The first validation is appended;
+// a renewal must update the existing record in place via SetRecords (the
+// value changes, so a value-matching implementation would create a
+// duplicate and leave the old token behind); cleanup deletes it. Before
+// the fixes the delete silently matched nothing, leaving the record
+// behind.
 func TestIntegration_ProviderACMETrailingDotZone(t *testing.T) {
 	token := getTestToken(t)
 	client := NewAPIClient(token)
@@ -488,6 +572,12 @@ func TestIntegration_ProviderACMETrailingDotZone(t *testing.T) {
 	zone := getTestDomain(t) + "."
 
 	name := uniqueName("_acme-challenge")
+	zoneID, err := client.getZoneID(ctx, zone)
+	if err != nil {
+		t.Fatalf("getZoneID error: %v", err)
+	}
+	cleanupRecords(t, client, ctx, zoneID, name)
+
 	keyAuth := fmt.Sprintf("keyauth-%d", time.Now().UnixNano())
 
 	challenge := []libdns.Record{
@@ -509,7 +599,40 @@ func TestIntegration_ProviderACMETrailingDotZone(t *testing.T) {
 	t.Logf("Appended via SOA zone %q: %s %s %s", zone,
 		created[0].RR().Type, created[0].RR().Name, created[0].RR().Data)
 
-	deleted, err := provider.DeleteRecords(ctx, zone, created)
+	// Renewal: a new key auth token for the same name must replace the
+	// existing record in place.
+	newKeyAuth := fmt.Sprintf("keyauth-%d", time.Now().UnixNano())
+	renewed := []libdns.Record{
+		libdns.RR{
+			Type: "TXT",
+			Name: name,
+			Data: newKeyAuth,
+			TTL:  120 * time.Second,
+		},
+	}
+	set, err := provider.SetRecords(ctx, zone, renewed)
+	if err != nil {
+		t.Fatalf("SetRecords (SOA zone %q) error: %v", zone, err)
+	}
+	if len(set) != 1 || set[0].RR().Data != newKeyAuth {
+		t.Fatalf("SetRecords returned %+v, want 1 record with the new token", set)
+	}
+
+	after, err := client.getRecords(ctx, zoneID)
+	if err != nil {
+		t.Fatalf("getRecords after update error: %v", err)
+	}
+	var forName []hostupRecord
+	for _, r := range after {
+		if strings.Contains(r.Name, name) {
+			forName = append(forName, r)
+		}
+	}
+	if len(forName) != 1 || forName[0].Value != newKeyAuth {
+		t.Fatalf("expected exactly 1 record for %s with the new token, got %+v", name, forName)
+	}
+
+	deleted, err := provider.DeleteRecords(ctx, zone, set)
 	if err != nil {
 		t.Fatalf("DeleteRecords (SOA zone %q) error: %v", zone, err)
 	}
