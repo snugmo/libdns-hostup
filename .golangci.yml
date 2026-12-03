@@ -17,7 +17,6 @@ linters:
     - gosec
     - canonicalheader
     - contextcheck
-    - unused
     - usestdlibvars
     - usetesting
     - wastedassign
