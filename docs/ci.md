@@ -8,9 +8,9 @@
 |---|---|---|
 | `test` | `go test ./...` (unit tests, httptest-mocked, no network) | always |
 | `lint` | golangci-lint v2.15.0 with the repo's `.golangci.yml` | always |
-| `integration-tests` | `go test -tags=integration ./...` against the live HostUp API | only when the `HOSTUP_API_TOKEN` repo secret is set; after `test` |
+| `integration-tests` | `go test -tags=integration ./...` against the live HostUp API | after `test`; the suite self-skips when `HOSTUP_API_TOKEN` is not set |
 
-The integration job skips without a token: with no token every test in the tagged suite skips, leaving a green job that gates nothing.
+The integration job is not gated, because the `secrets` context cannot be referenced in job-level or step-level `if` expressions (job-level: "Unrecognized named-value: 'secrets'"). The token reaches the suite only through the step's `env:` block, and every tagged test calls `t.Skip()` when it is empty — so without the secret the job is green, with all 14 tests skipped, and it gates nothing.
 
 ## Configuration choices
 
@@ -19,3 +19,4 @@ The integration job skips without a token: with no token every test in the tagge
 - **`persist-credentials: false`** on checkouts — nothing in the workflow pushes to the git remote, so the `GITHUB_TOKEN` never sits in `.git/config` inside a workspace.
 - **`permissions: contents: read`** — least privilege; the workflow only reads source.
 - **`go-version-file: go.mod`** — the toolchain follows the module's `go` directive instead of a version hardcoded in the workflow.
+- **No secrets in any `if` expression** — the `secrets` context is unavailable there, so the integration job cannot be gated on the token's presence. The job runs unconditionally and relies on the suite's self-skip instead (see the table above).

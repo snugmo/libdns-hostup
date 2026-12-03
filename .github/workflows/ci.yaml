@@ -41,9 +41,9 @@ jobs:
   integration-tests:
     needs: [test]
     runs-on: ubuntu-26.04
-    # Only runs when the HOSTUP_API_TOKEN secret is set; the
-    # `integration`-tagged suite hits the live HostUp API.
-    if: ${{ secrets.HOSTUP_API_TOKEN != '' }}
+    # Always runs after test. The `integration`-tagged suite self-skips
+    # when HOSTUP_API_TOKEN is unset (the secrets context cannot be
+    # referenced in if expressions; docs/ci.md).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
