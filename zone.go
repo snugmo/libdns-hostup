@@ -95,18 +95,16 @@ func (c *APIClient) getRecords(ctx context.Context, zoneID string) ([]hostupReco
 	if err != nil {
 		return nil, fmt.Errorf("get records: %w", err)
 	}
+	defer func() { _ = resp.Body.Close() }()
 
 	if err := checkResponse(resp); err != nil {
-		_ = resp.Body.Close()
 		return nil, fmt.Errorf("get records: %w", err)
 	}
 
 	var result hostupRecordsResponse
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		_ = resp.Body.Close()
 		return nil, fmt.Errorf("decode records response: %w", err)
 	}
-	_ = resp.Body.Close()
 
 	return result.Records, nil
 }
