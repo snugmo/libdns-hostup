@@ -197,6 +197,44 @@ func TestAPIClient_ServerErrorRetry(t *testing.T) {
 	}
 }
 
+// TestAPIClient_PostRetryResendsBody is a regression test: the http client
+// consumes req.Body while sending, so before the fix a POST retried after a
+// 5xx re-sent an empty body. Each attempt must carry the full JSON.
+func TestAPIClient_PostRetryResendsBody(t *testing.T) {
+	const wantBody = `{"name":"www.example.com"}`
+	seenBodies := make([]string, 0, 2)
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		body, _ := io.ReadAll(r.Body)
+		seenBodies = append(seenBodies, string(body))
+		if callCount < 2 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewAPIClient("test-token")
+	client.baseURL = server.URL
+
+	resp, err := client.post(context.Background(), "/records", map[string]string{"name": "www.example.com"}, nil)
+	if err != nil {
+		t.Fatalf("post() error = %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if callCount != 2 {
+		t.Fatalf("callCount = %d, want 2 (1 error + 1 success)", callCount)
+	}
+	for i, body := range seenBodies {
+		if body != wantBody {
+			t.Errorf("attempt %d body = %q, want %q", i+1, body, wantBody)
+		}
+	}
+}
+
 func TestAPIClient_MaxRetries(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

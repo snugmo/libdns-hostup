@@ -3,6 +3,7 @@
 package hostup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,7 +11,6 @@ import (
 	"maps"
 	"net/http"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -74,10 +74,11 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 	var lastErr error
 	for attempt := range 3 {
 		if attempt > 0 {
-			select {
-			case <-time.After(time.Duration(attempt) * retryDelayBase):
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if err := resetBody(req); err != nil {
+				return nil, err
+			}
+			if err := waitRetryDelay(ctx, time.Duration(attempt)*retryDelayBase); err != nil {
+				return nil, err
 			}
 		}
 
@@ -89,13 +90,9 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 
 		// Handle rate limiting
 		if resp.StatusCode == http.StatusTooManyRequests {
-			retryAfter := parseRetryAfter(resp.Header)
 			_ = resp.Body.Close()
-
-			select {
-			case <-time.After(retryAfter):
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			if err := waitRetryDelay(ctx, parseRetryAfter(resp.Header)); err != nil {
+				return nil, err
 			}
 			continue
 		}
@@ -112,6 +109,31 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 	}
 
 	return nil, lastErr
+}
+
+// resetBody rebuilds the request body before a retry: the http client
+// consumes req.Body while sending, so without this a retried request
+// would re-send an empty body.
+func resetBody(req *http.Request) error {
+	if req.GetBody == nil {
+		return nil
+	}
+	body, err := req.GetBody()
+	if err != nil {
+		return err
+	}
+	req.Body = body
+	return nil
+}
+
+// waitRetryDelay sleeps for d, honouring context cancellation.
+func waitRetryDelay(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // get sends a GET request.
@@ -144,15 +166,17 @@ func (c *APIClient) delete(ctx context.Context, path string, headers http.Header
 	return c.do(ctx, req)
 }
 
-// request sends a JSON request with the given method.
+// request sends a JSON request with the given method. The body is a
+// [bytes.Reader] (not a wrapped one) so that [http.NewRequest] sets
+// GetBody, which do uses to rebuild the body on retries.
 func (c *APIClient) request(ctx context.Context, method, path string, body any, headers http.Header) (*http.Response, error) {
-	var bodyReader io.Reader
+	var bodyReader *bytes.Reader
 	if body != nil {
 		data, err := json.Marshal(body)
 		if err != nil {
 			return nil, fmt.Errorf("marshal body: %w", err)
 		}
-		bodyReader = io.NopCloser(strings.NewReader(string(data)))
+		bodyReader = bytes.NewReader(data)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
