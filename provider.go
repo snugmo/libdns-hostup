@@ -69,8 +69,13 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, records []lib
 	return created, nil
 }
 
-// SetRecords sets the records in the zone, either by updating existing records or creating new ones.
-// It returns the updated records.
+// SetRecords sets the records in the zone, per the libdns RecordSetter
+// contract: for each (name, type) pair in the input, the zone ends up
+// containing exactly the provided records for that pair, and no other
+// records are affected. Existing records are matched by name and type —
+// not by value, which is what is being set — and updated in place; stored
+// records of a pair beyond the input are deleted. It returns the records
+// that were set.
 func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	zone = normalizeZone(zone)
 
@@ -83,33 +88,37 @@ func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns
 		return nil, fmt.Errorf("resolve zone: %w", err)
 	}
 
-	// Fetch existing records to determine create vs update
 	existing, err := p.client.getRecords(ctx, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("get existing records: %w", err)
 	}
 
+	inputPairs := make(map[string]bool, len(records))
+	for _, r := range records {
+		inputPairs[pairKeyInput(r.RR(), zone)] = true
+	}
+
+	// IDs of existing records already updated by an earlier input record,
+	// so that two input records of the same pair never update the same
+	// stored record.
+	consumed := make(map[string]bool)
+
 	var set []libdns.Record
 	for _, r := range records {
-		hrec := toHostupRecord(r, zone)
-
-		// Find matching record by name+type+value
-		match := findMatchingRecord(existing, r, zone)
-		if match != nil {
-			result, err := p.client.updateRecord(ctx, zoneID, match.ID, hrec)
-			if err != nil {
-				rr := r.RR()
-				return set, fmt.Errorf("update record %s %s: %w", rr.Type, rr.Name, err)
-			}
-			set = append(set, toLibdnsRecord(result, zone))
-		} else {
-			result, err := p.client.createRecord(ctx, zoneID, hrec)
-			if err != nil {
-				rr := r.RR()
-				return set, fmt.Errorf("create record %s %s: %w", rr.Type, rr.Name, err)
-			}
-			set = append(set, toLibdnsRecord(result, zone))
+		rec, consumedID, err := p.applySetRecord(ctx, zoneID, existing, consumed, r, zone)
+		if err != nil {
+			return set, err
 		}
+		if consumedID != "" {
+			consumed[consumedID] = true
+		}
+		set = append(set, rec)
+	}
+
+	// Parity: for each pair in the input, any stored record of that pair
+	// that was not updated in place must not remain in the zone.
+	if err := p.deleteStaleRecords(ctx, zoneID, existing, consumed, inputPairs); err != nil {
+		return set, err
 	}
 
 	return set, nil
@@ -151,6 +160,56 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 	return deleted, nil
 }
 
+// applySetRecord applies one input record to the zone: it updates the
+// first stored record of the (name, type) pair not yet consumed in place,
+// or creates a new record if none exists. It returns the set record and
+// the ID of the stored record consumed, or an empty ID if a new record
+// was created.
+func (p *Provider) applySetRecord(ctx context.Context, zoneID string, existing []hostupRecord, consumed map[string]bool, r libdns.Record, zone string) (libdns.Record, string, error) {
+	rr := r.RR()
+	hrec := toHostupRecord(r, zone)
+
+	var match *hostupRecord
+	for i := range existing {
+		e := &existing[i]
+		if consumed[e.ID] || e.Type != rr.Type || pairKeyStored(e) != pairKeyInput(rr, zone) {
+			continue
+		}
+		match = e
+		break
+	}
+
+	if match != nil {
+		updated, err := p.client.updateRecord(ctx, zoneID, match.ID, hrec)
+		if err != nil {
+			return nil, "", fmt.Errorf("update record %s %s: %w", rr.Type, rr.Name, err)
+		}
+		return toLibdnsRecord(updated, zone), match.ID, nil
+	}
+
+	created, err := p.client.createRecord(ctx, zoneID, hrec)
+	if err != nil {
+		return nil, "", fmt.Errorf("create record %s %s: %w", rr.Type, rr.Name, err)
+	}
+	return toLibdnsRecord(created, zone), "", nil
+}
+
+// deleteStaleRecords removes every stored record of a (name, type) pair
+// present in the input that was not updated in place, so the zone's RRset
+// contains exactly the input records for that pair.
+func (p *Provider) deleteStaleRecords(ctx context.Context, zoneID string, existing []hostupRecord, consumed map[string]bool, inputPairs map[string]bool) error {
+	for i := range existing {
+		e := &existing[i]
+		if consumed[e.ID] || !inputPairs[pairKeyStored(e)] {
+			continue
+		}
+		if err := p.client.deleteRecord(ctx, zoneID, e.ID); err != nil {
+			return fmt.Errorf("delete record %s %s: %w", e.Type, e.Name, err)
+		}
+	}
+	return nil
+}
+
 // ensureClient lazily initializes the APIClient on first use.
 //
 // It is not safe for concurrent use: the nil check and assignment are not
@@ -173,6 +232,20 @@ func normalizeName(name string) string {
 	return strings.TrimSuffix(name, ".")
 }
 
+// pairKeyInput renders the (name, type) pair of an input record as a
+// string key: the type plus the normalized bare FQDN the record refers
+// to. An input name is zone-relative (or a dot-terminated FQDN) and is
+// absolutized against the zone.
+func pairKeyInput(rr libdns.RR, zone string) string {
+	return rr.Type + "\x00" + normalizeName(libdns.AbsoluteName(rr.Name, zone))
+}
+
+// pairKeyStored renders the (name, type) pair of a stored record as a
+// string key; stored names are already the bare FQDN the API returns.
+func pairKeyStored(r *hostupRecord) string {
+	return r.Type + "\x00" + normalizeName(r.Name)
+}
+
 // matchesStoredRecord reports whether a stored record matches the target:
 // same type, name (ignoring a single trailing dot), and value. MX values
 // are compared target-to-target, because stored values hold the bare
@@ -187,18 +260,6 @@ func matchesStoredRecord(stored *hostupRecord, rr libdns.RR, targetName string) 
 		}
 	}
 	return stored.Value == rr.Data
-}
-
-// findMatchingRecord finds the first record matching name, type, and value.
-func findMatchingRecord(existing []hostupRecord, target libdns.Record, zone string) *hostupRecord {
-	rr := target.RR()
-	targetName := libdns.AbsoluteName(rr.Name, zone)
-	for i := range existing {
-		if matchesStoredRecord(&existing[i], rr, targetName) {
-			return &existing[i]
-		}
-	}
-	return nil
 }
 
 // findMatchingRecords finds all records matching name, type, and value.

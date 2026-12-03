@@ -136,7 +136,12 @@ func TestSetRecords_Create(t *testing.T) {
 	}
 }
 
+// TestSetRecords_Update is the regression test for the
+// duplicate-record-creation defect: setting a changed value for an
+// existing (name, type) pair must update the stored record in place
+// (PUT), never create a new one (POST).
 func TestSetRecords_Update(t *testing.T) {
+	var putCalls, postCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/dns-zones":
@@ -153,6 +158,7 @@ func TestSetRecords_Update(t *testing.T) {
 					},
 				})
 			case http.MethodPost:
+				postCalls++
 				var rec hostupRecord
 				_ = json.NewDecoder(r.Body).Decode(&rec)
 				rec.ID = "rec_new"
@@ -161,6 +167,7 @@ func TestSetRecords_Update(t *testing.T) {
 			}
 		case "/dns-zones/zone_123/records/rec_1":
 			if r.Method == http.MethodPut {
+				putCalls++
 				var rec hostupRecord
 				_ = json.NewDecoder(r.Body).Decode(&rec)
 				rec.ID = "rec_1"
@@ -188,6 +195,151 @@ func TestSetRecords_Update(t *testing.T) {
 
 	if len(set) != 1 {
 		t.Fatalf("got %d set records, want 1", len(set))
+	}
+	if putCalls != 1 || postCalls != 0 {
+		t.Errorf("putCalls = %d, postCalls = %d; want the existing record updated in place (1 PUT, 0 POST)", putCalls, postCalls)
+	}
+	if got := set[0].RR().Data; got != "new-token" {
+		t.Errorf("set[0].Data = %q, want %q", got, "new-token")
+	}
+}
+
+// TestSetRecords_UpdateRemovesStale covers the libdns parity rule: when
+// the zone holds more records of a pair than the input provides, the
+// surplus is deleted so the RRset contains exactly the input records.
+func TestSetRecords_UpdateRemovesStale(t *testing.T) {
+	var putCalls, postCalls, deleteCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dns-zones":
+			_ = json.NewEncoder(w).Encode(hostupZonesResponse{
+				Data: []hostupZone{{ID: "zone_123", Name: "example.com"}},
+			})
+		case "/dns-zones/zone_123/records":
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(hostupRecordsResponse{
+					Zone: hostupZone{ID: "zone_123", Name: "example.com"},
+					Records: []hostupRecord{
+						{ID: "rec_1", Type: "TXT", Name: "_acme-challenge.example.com", Value: "stale-a", TTL: 120},
+						{ID: "rec_2", Type: "TXT", Name: "_acme-challenge.example.com", Value: "stale-b", TTL: 120},
+					},
+				})
+			case http.MethodPost:
+				postCalls++
+				var rec hostupRecord
+				_ = json.NewDecoder(r.Body).Decode(&rec)
+				rec.ID = "rec_new"
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(rec)
+			}
+		case "/dns-zones/zone_123/records/rec_1":
+			if r.Method == http.MethodPut {
+				putCalls++
+				var rec hostupRecord
+				_ = json.NewDecoder(r.Body).Decode(&rec)
+				rec.ID = "rec_1"
+				_ = json.NewEncoder(w).Encode(rec)
+			}
+		case "/dns-zones/zone_123/records/rec_2":
+			if r.Method == http.MethodDelete {
+				deleteCalls++
+				w.WriteHeader(http.StatusNoContent)
+			}
+		default:
+			t.Errorf("unexpected path: %s method: %s", r.URL.Path, r.Method)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	p := &Provider{APIToken: "test-token"}
+	p.client = NewAPIClient("test-token")
+	p.client.baseURL = server.URL
+
+	records := []libdns.Record{
+		libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "new-token", TTL: 120 * time.Second},
+	}
+
+	set, err := p.SetRecords(context.Background(), "example.com", records)
+	if err != nil {
+		t.Fatalf("SetRecords() error = %v", err)
+	}
+
+	if len(set) != 1 {
+		t.Fatalf("got %d set records, want 1", len(set))
+	}
+	if putCalls != 1 || postCalls != 0 || deleteCalls != 1 {
+		t.Errorf("putCalls = %d, postCalls = %d, deleteCalls = %d; want 1 PUT, 0 POST, 1 DELETE", putCalls, postCalls, deleteCalls)
+	}
+}
+
+// TestSetRecords_GrowsRRset covers the other direction: the input carries
+// more records of a pair than the zone holds, so the existing record is
+// updated in place and the remainder is created, with nothing deleted.
+func TestSetRecords_GrowsRRset(t *testing.T) {
+	var putCalls, postCalls, deleteCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dns-zones":
+			_ = json.NewEncoder(w).Encode(hostupZonesResponse{
+				Data: []hostupZone{{ID: "zone_123", Name: "example.com"}},
+			})
+		case "/dns-zones/zone_123/records":
+			switch r.Method {
+			case http.MethodGet:
+				_ = json.NewEncoder(w).Encode(hostupRecordsResponse{
+					Zone: hostupZone{ID: "zone_123", Name: "example.com"},
+					Records: []hostupRecord{
+						{ID: "rec_1", Type: "TXT", Name: "_acme-challenge.example.com", Value: "v1", TTL: 120},
+					},
+				})
+			case http.MethodPost:
+				postCalls++
+				var rec hostupRecord
+				_ = json.NewDecoder(r.Body).Decode(&rec)
+				rec.ID = "rec_new"
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(rec)
+			}
+		case "/dns-zones/zone_123/records/rec_1":
+			switch r.Method {
+			case http.MethodPut:
+				putCalls++
+				var rec hostupRecord
+				_ = json.NewDecoder(r.Body).Decode(&rec)
+				rec.ID = "rec_1"
+				_ = json.NewEncoder(w).Encode(rec)
+			case http.MethodDelete:
+				deleteCalls++
+				w.WriteHeader(http.StatusNoContent)
+			}
+		default:
+			t.Errorf("unexpected path: %s method: %s", r.URL.Path, r.Method)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	p := &Provider{APIToken: "test-token"}
+	p.client = NewAPIClient("test-token")
+	p.client.baseURL = server.URL
+
+	records := []libdns.Record{
+		libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "v1", TTL: 120 * time.Second},
+		libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "v2", TTL: 120 * time.Second},
+	}
+
+	set, err := p.SetRecords(context.Background(), "example.com", records)
+	if err != nil {
+		t.Fatalf("SetRecords() error = %v", err)
+	}
+
+	if len(set) != 2 {
+		t.Fatalf("got %d set records, want 2", len(set))
+	}
+	if putCalls != 1 || postCalls != 1 || deleteCalls != 0 {
+		t.Errorf("putCalls = %d, postCalls = %d, deleteCalls = %d; want 1 PUT, 1 POST, 0 DELETE", putCalls, postCalls, deleteCalls)
 	}
 }
 
@@ -236,26 +388,25 @@ func TestDeleteRecords(t *testing.T) {
 	}
 }
 
-func TestFindMatchingRecord(t *testing.T) {
+// TestFindMatchingRecords_Value pins the delete-path predicate: name,
+// type, and value must all match (MX values compare target-to-target, see
+// TestFindMatchingRecords_MX).
+func TestFindMatchingRecords_Value(t *testing.T) {
 	existing := []hostupRecord{
 		{ID: "rec_1", Type: "A", Name: "www.example.com", Value: "1.2.3.4"},
 		{ID: "rec_2", Type: "TXT", Name: "_acme-challenge.example.com", Value: "token123"},
 	}
 
 	target := libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "token123"}
-	match := findMatchingRecord(existing, target, "example.com")
-	if match == nil {
-		t.Fatal("expected match, got nil")
-	}
-	if match.ID != "rec_2" {
-		t.Errorf("match ID = %q, want %q", match.ID, "rec_2")
+	matches := findMatchingRecords(existing, target, "example.com")
+	if len(matches) != 1 || matches[0].ID != "rec_2" {
+		t.Fatalf("matches = %+v, want exactly rec_2", matches)
 	}
 
-	// No match
+	// A different value must not match, even with the same name.
 	target2 := libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "different"}
-	match2 := findMatchingRecord(existing, target2, "example.com")
-	if match2 != nil {
-		t.Errorf("expected no match, got %+v", match2)
+	if got := findMatchingRecords(existing, target2, "example.com"); len(got) != 0 {
+		t.Errorf("expected no match, got %+v", got)
 	}
 }
 
@@ -315,20 +466,18 @@ func TestDeleteRecords_TrailingDotZone(t *testing.T) {
 	}
 }
 
-// TestFindMatchingRecord_TrailingDotZone verifies the dot-insensitive name
-// comparison: a dotted target name must still match a dot-less stored name.
-func TestFindMatchingRecord_TrailingDotZone(t *testing.T) {
+// TestFindMatchingRecords_TrailingDotZone verifies the dot-insensitive
+// name comparison: a dotted target name must still match a dot-less
+// stored name.
+func TestFindMatchingRecords_TrailingDotZone(t *testing.T) {
 	existing := []hostupRecord{
 		{ID: "rec_2", Type: "TXT", Name: "_acme-challenge.example.com", Value: "token123"},
 	}
 
 	target := libdns.RR{Type: "TXT", Name: "_acme-challenge", Data: "token123"}
-	match := findMatchingRecord(existing, target, "example.com.")
-	if match == nil {
-		t.Fatal("expected match for trailing-dot zone, got nil")
-	}
-	if match.ID != "rec_2" {
-		t.Errorf("match ID = %q, want %q", match.ID, "rec_2")
+	matches := findMatchingRecords(existing, target, "example.com.")
+	if len(matches) != 1 || matches[0].ID != "rec_2" {
+		t.Fatalf("matches = %+v, want exactly rec_2 for trailing-dot zone", matches)
 	}
 }
 
