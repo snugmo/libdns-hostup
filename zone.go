@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 )
@@ -54,9 +55,10 @@ func (c *APIClient) getZoneID(ctx context.Context, zone string) (string, error) 
 		}
 	}
 
-	// Query API for zone by name
-	params := fmt.Sprintf("?name=%s", zone)
-	resp, err := c.get(ctx, "/dns-zones"+params, nil)
+	// Query API for zone by name; url.Values encodes the name, which
+	// matters for IDN zones (non-ASCII is invalid in a raw request target).
+	q := url.Values{"name": {zone}}
+	resp, err := c.get(ctx, "/dns-zones?"+q.Encode(), nil)
 	if err != nil {
 		return "", fmt.Errorf("list zones: %w", err)
 	}

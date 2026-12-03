@@ -114,6 +114,42 @@ func TestGetZoneID_Cache(t *testing.T) {
 	}
 }
 
+// TestGetZoneID_IDNZone asserts the zone name is sent URL-encoded: the
+// request target of the old string-concatenated query carried raw
+// non-ASCII, which is not a valid URI and which non-Go servers and
+// proxies may reject.
+func TestGetZoneID_IDNZone(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/dns-zones" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if got := r.URL.Query().Get("name"); got != "münchen.se" {
+			t.Errorf("name query = %q, want %q", got, "münchen.se")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if got, want := r.URL.RawQuery, "name=m%C3%BCnchen.se"; got != want {
+			t.Errorf("RawQuery = %q, want %q (percent-encoded)", got, want)
+		}
+		_ = json.NewEncoder(w).Encode(hostupZonesResponse{
+			Data: []hostupZone{{ID: "zone_idn", Name: "münchen.se"}},
+		})
+	}))
+	defer server.Close()
+
+	client := NewAPIClient("test-token")
+	client.baseURL = server.URL
+
+	id, err := client.getZoneID(context.Background(), "münchen.se")
+	if err != nil {
+		t.Fatalf("getZoneID() error = %v", err)
+	}
+	if id != "zone_idn" {
+		t.Errorf("getZoneID() = %q, want %q", id, "zone_idn")
+	}
+}
+
 func TestGetRecords(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(hostupRecordsResponse{
