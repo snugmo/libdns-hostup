@@ -1,6 +1,7 @@
-# CI — standing gate for main: unit tests, lint, and (when a HostUp API
-# token is configured) the integration suite. Rationale for the runner
-# pinning, SHA-pinned actions, and credential choices: docs/ci.md.
+# CI — standing gate for main: unit tests, lint, and the integration
+# suite (which self-skips without a HostUp API token). Rationale for
+# the runner pinning, SHA-pinned actions, and credential choices:
+# docs/ci.md.
 name: CI
 
 on:

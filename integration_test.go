@@ -559,8 +559,8 @@ func TestIntegration_APIResponseStructure(t *testing.T) {
 // a renewal must update the existing record in place via SetRecords (the
 // value changes, so a value-matching implementation would create a
 // duplicate and leave the old token behind); cleanup deletes it. Before
-// the fixes the delete silently matched nothing, leaving the record
-// behind.
+// the trailing-dot name-matching fix, the delete silently matched
+// nothing, leaving the record behind.
 func TestIntegration_ProviderACMETrailingDotZone(t *testing.T) {
 	token := getTestToken(t)
 	client := NewAPIClient(token)
