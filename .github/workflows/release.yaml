@@ -1,0 +1,123 @@
+# Release — publish a GitHub Release when a git tag is pushed. The
+# release body is the annotated tag's message (the curated release
+# notes); a lightweight tag (no message of its own) falls back to
+# GitHub's auto-generated notes.
+#
+# Trigger: push a tag like `v0.3.0` (any tag matching `v*`).
+#
+# The tag is verified before it is published: the release job needs the
+# test job, so a tagged commit whose unit tests fail does not become a
+# release. The lint and integration jobs mirror ci.yaml (the
+# integration suite self-skips without a HostUp API token) so the
+# published commit is exactly the one the standing gate checks.
+#
+# Runs on ubuntu-26.04, the same pinned runner as ci.yaml: this
+# workflow builds and signs nothing, so there is no build-reproducibility
+# reason to use a different OS than the one the standing gate runs on.
+#
+# Every action is pinned to a commit SHA (the tag the SHA came from is
+# kept in a trailing comment): a mutable tag on a third-party repo is a
+# supply-chain hole, and the SHA makes each run auditable down to the
+# exact action code that ran. Re-pinning is a deliberate, reviewed
+# change.
+#
+# The checkouts use persist-credentials: false: no step pushes to the
+# git remote (the release job's tag fetch works unauthenticated — the
+# repo is public), so the GITHUB_TOKEN never sits in .git/config inside
+# a workspace.
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Test
+        run: go test ./...
+
+  lint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.15.0
+
+  integration:
+    needs: [test]
+    runs-on: ubuntu-26.04
+    # Same self-skip design as ci.yaml's integration job: it always runs
+    # and the suite skips when the token is unset (the secrets context
+    # cannot be referenced in if expressions; docs/ci.md).
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Integration tests
+        env:
+          HOSTUP_API_TOKEN: ${{ secrets.HOSTUP_API_TOKEN }}
+          HOSTUP_TEST_DOMAIN: ${{ secrets.HOSTUP_TEST_DOMAIN || 'peach-hat.se' }}
+        run: go test -tags=integration ./...
+
+  release:
+    needs: [test]
+    runs-on: ubuntu-26.04
+    # This job-level block replaces the top-level permissions for this
+    # job. `contents: write` publishes the release and subsumes the
+    # read the checkout below needs.
+    permissions:
+      contents: write
+    steps:
+      # The tag's commit — and, via the fetch in the next step, the
+      # annotated tag's message: the release body comes from the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # The release body is the annotated tag's message (the curated
+      # release notes). GitHub's auto-generated notes (a changelog
+      # link and a commit list) are not a substitute, so softprops'
+      # generate_release_notes stays on only for lightweight tags
+      # that carry no message of their own.
+      - name: Read the tag's release notes
+        id: notes
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          # Make sure the annotated tag object itself is present,
+          # not just the commit it points at (a lightweight tag
+          # fetches only the commit).
+          git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
+          if [[ "$(git cat-file -t "refs/tags/${tag}")" == "tag" ]]; then
+            # The tag object is a header (object/type/tag/tagger),
+            # one blank line, then the message: keep the message.
+            git cat-file -p "refs/tags/${tag}" | sed -n '/^$/,$p' | tail -n +2 > release-notes.md
+            echo "file=release-notes.md" >> "${GITHUB_OUTPUT}"
+            echo "annotated=true" >> "${GITHUB_OUTPUT}"
+          fi
+      - uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3
+        with:
+          body_path: ${{ steps.notes.outputs.file }}
+          generate_release_notes: ${{ steps.notes.outputs.annotated == 'true' && 'false' || 'true' }}
