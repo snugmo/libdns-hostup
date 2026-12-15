@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yaml` runs on every push to `main` and on every pull request targeting it, and is the standing gate for the branch; `.github/workflows/release.yaml` runs on every tag push and publishes a GitHub Release for it. This document holds the rationale for both; keep it in sync when either workflow changes.
+`.github/workflows/ci.yaml` runs on every push to `main` and on every pull request targeting it, and is the standing gate for the branch; `.github/workflows/release.yaml` runs on every tag push and publishes a GitHub Release for it. This document holds the rationale for both; keep it in sync when either workflow changes. The supply-chain/SLSA posture that these workflows support is recorded in [docs/slsa.md](slsa.md).
 
 ## ci.yaml
 
