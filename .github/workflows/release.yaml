@@ -208,6 +208,7 @@ jobs:
           # store query 404s.
           for attempt in 1 2 3; do
             if gh attestation verify "${archive}" \
+                --repo "${GH_REPO}" \
                 --signer-workflow "${GH_REPO}/.github/workflows/release.yaml" \
                 --predicate-type "https://spdx.dev/Document/v2.3"; then
               exit 0
