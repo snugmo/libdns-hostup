@@ -235,6 +235,35 @@ func TestAPIClient_PostRetryResendsBody(t *testing.T) {
 	}
 }
 
+// TestAPIClient_RateLimitExhausted is a regression test: when every attempt
+// is rate-limited, do() used to return (nil, nil) — the 429 branch never set
+// lastErr — and callers deferred resp.Body.Close() on a nil response, which
+// panicked. After exhausting the retries an error must be returned.
+func TestAPIClient_RateLimitExhausted(t *testing.T) {
+	callCount := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		callCount++
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+
+	client := NewAPIClient("test-token")
+	client.baseURL = server.URL
+
+	resp, err := client.get(context.Background(), "/dns-zones", nil)
+	if resp != nil {
+		_ = resp.Body.Close()
+		t.Error("expected nil response after exhausted rate-limit retries")
+	}
+	if err == nil {
+		t.Fatal("expected error after exhausted rate-limit retries, got nil")
+	}
+	if callCount != 3 {
+		t.Errorf("callCount = %d, want 3 (every attempt rate-limited)", callCount)
+	}
+}
+
 func TestAPIClient_MaxRetries(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

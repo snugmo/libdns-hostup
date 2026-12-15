@@ -90,6 +90,12 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 		// Handle rate limiting
 		if resp.StatusCode == http.StatusTooManyRequests {
 			_ = resp.Body.Close()
+			// Record the reason before continuing: if every attempt is
+			// rate-limited, the loop below must still return an error —
+			// returning (nil, nil) makes callers panic on the nil
+			// response (they defer resp.Body.Close() behind an err
+			// check only).
+			lastErr = fmt.Errorf("rate limited (HTTP %d)", resp.StatusCode)
 			if err := waitRetryDelay(ctx, parseRetryAfter(resp.Header)); err != nil {
 				return nil, err
 			}
