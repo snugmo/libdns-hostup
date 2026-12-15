@@ -71,10 +71,11 @@ a gap to close.
 - **Signed release tags** — would let a consumer cryptographically verify that a
   given source release came from the maintainer. Deepens the provenance chain but
   is not part of SLSA Build L3. (Backlog item; needs a signing key.)
-- **A source-archive artifact attested with `actions/attest-build-provenance`** —
-  would yield a literal SLSA build-provenance statement about this library, but Go
-  consumers fetch source from the module proxy, not such an archive, so the added
-  consumer value is small.
+- **A literal SLSA build-provenance statement about this library** — the release
+  workflow already publishes a source archive of the tagged commit and attests it
+  (with the SBOM as predicate, via `actions/attest`); extending that to a full
+  `attest-build-provenance` statement would add little, because Go consumers fetch
+  source from the module proxy, not such an archive.
 - **Branch protection + signed commits** — SLSA *Source Track* concerns; they
   strengthen source-control integrity. Platform settings, not workflow changes.
 

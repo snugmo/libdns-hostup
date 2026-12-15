@@ -12,10 +12,11 @@
 # published commit is exactly the one the standing gate checks.
 #
 # The release also carries an SPDX SBOM of the module's Go dependencies
-# (anchore/sbom-action workspace scan), attached as a release asset and
-# attested with a Sigstore-signed in-toto attestation (actions/attest)
+# (anchore/sbom-action workspace scan) and a source archive of the
+# tagged commit, attached as release assets. The source archive is the
+# subject of a Sigstore-signed SBOM attestation (actions/attest) made
 # under this workflow's OIDC identity; after publishing, the job
-# downloads the asset and verifies its attestation end to end
+# downloads the archive and verifies its attestation end to end
 # (gh attestation verify), so a broken chain fails the job instead of
 # being discovered by a consumer.
 #
@@ -141,8 +142,8 @@ jobs:
           fi
       # The workspace-scan SBOM documents the Go module dependencies
       # (from go.mod/go.sum) this release is built from. It is written
-      # to the workspace and uploaded as a release asset below; the
-      # attestation below references the same file.
+      # to the workspace, uploaded as a release asset below, and used
+      # as the attestation predicate in the next steps.
       - name: Generate SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -150,14 +151,27 @@ jobs:
           format: spdx-json
           upload-release-assets: false
           upload-artifact: false
-      # Attest the SBOM with a Sigstore-signed in-toto attestation bound
-      # to this workflow's OIDC identity. The attestation is stored in
-      # GitHub's attestations API (a separate store from release assets)
-      # and appears as a "Release attestation" row on the release page;
-      # verify with `gh attestation verify sbom.spdx.json -R <repo>`.
-      - name: Attest the SBOM
+      # actions/attest requires a subject: the SBOM is the predicate,
+      # not the subject. This module builds no binary, so the subject
+      # is a source archive of the tagged commit — the artifact a
+      # consumer would actually build from. It is published as a
+      # release asset alongside the SBOM.
+      - name: Create source archive
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz \
+            --prefix="hostup-${GITHUB_REF_NAME}/" \
+            --output="hostup-${GITHUB_REF_NAME}-src.tar.gz" HEAD
+      # Attest the source archive with an SBOM predicate, signed by
+      # this workflow's OIDC identity. The attestation is stored in
+      # GitHub's attestations API (a separate store from release
+      # assets) and appears as a "Release attestation" row on the
+      # release page; verify with
+      # `gh attestation verify hostup-*-src.tar.gz -R <repo>`.
+      - name: Attest the source archive
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
+          subject-path: hostup-*-src.tar.gz
           sbom-path: sbom.spdx.json
       - name: Publish GitHub release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
@@ -165,30 +179,32 @@ jobs:
           body_path: ${{ steps.notes.outputs.file }}
           files: |
             sbom.spdx.json
+            hostup-*-src.tar.gz
           generate_release_notes: ${{ steps.notes.outputs.annotated == 'true' && 'false' || 'true' }}
-      # Post-publish self-check: download the SBOM from the published
-      # release and verify its attestation end to end — the asset's
-      # digest must match an attestation in the store, the Sigstore
-      # signature must verify, and the attestation must have been
-      # minted by this very workflow (pinned via --signer-workflow).
-      # A broken chain fails the job instead of being discovered by a
-      # consumer. The store query can lag the attestation briefly, so
-      # retry a few times before failing; the release itself is
-      # already public by then and stays public.
-      - name: Verify the published SBOM attestation
+      # Post-publish self-check: download the source archive from the
+      # published release and verify its attestation end to end — the
+      # asset's digest must match an attestation in the store, the
+      # Sigstore signature must verify, and the attestation must have
+      # been minted by this very workflow (pinned via
+      # --signer-workflow). A broken chain fails the job instead of
+      # being discovered by a consumer. The store query can lag the
+      # attestation briefly, so retry a few times before failing; the
+      # release itself is already public by then and stays public.
+      - name: Verify the published source archive attestation
         env:
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/verify
-          gh release download "${GITHUB_REF_NAME}" --pattern "sbom.spdx.json" --dir /tmp/verify
+          gh release download "${GITHUB_REF_NAME}" --pattern "hostup-*-src.tar.gz" --dir /tmp/verify
+          archive="$(echo /tmp/verify/hostup-*-src.tar.gz)"
           for attempt in 1 2 3; do
-            if gh attestation verify "/tmp/verify/sbom.spdx.json" \
+            if gh attestation verify "${archive}" \
                 --signer-workflow "${GH_REPO}/.github/workflows/release.yaml"; then
               exit 0
             fi
             echo "attempt ${attempt}: attestation verification failed; retrying" >&2
             sleep 5
           done
-          echo "::error::the published SBOM's attestation could not be verified after 3 attempts" >&2
+          echo "::error::the published source archive's attestation could not be verified after 3 attempts" >&2
           exit 1
