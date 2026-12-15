@@ -193,14 +193,23 @@ jobs:
       - name: Verify the published source archive attestation
         env:
           GH_REPO: ${{ github.repository }}
+          # gh refuses to run in Actions without a token, even against a
+          # public repo. The first v0.3.1 attempt failed on exactly this.
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/verify
           gh release download "${GITHUB_REF_NAME}" --pattern "hostup-*-src.tar.gz" --dir /tmp/verify
           archive="$(echo /tmp/verify/hostup-*-src.tar.gz)"
+          # The default predicate type gh verifies is SLSA provenance;
+          # ours is an SBOM attestation (actions/attest derives the type
+          # from the SBOM: syft's SPDX-2.3 output attests as
+          # https://spdx.dev/Document/v2.3), so it must be named or the
+          # store query 404s.
           for attempt in 1 2 3; do
             if gh attestation verify "${archive}" \
-                --signer-workflow "${GH_REPO}/.github/workflows/release.yaml"; then
+                --signer-workflow "${GH_REPO}/.github/workflows/release.yaml" \
+                --predicate-type "https://spdx.dev/Document/v2.3"; then
               exit 0
             fi
             echo "attempt ${attempt}: attestation verification failed; retrying" >&2
