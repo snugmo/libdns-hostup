@@ -4,7 +4,7 @@
 
 Standalone libdns DNS provider for **HostUp** (hostup.se). Implements all four libdns interfaces (`RecordGetter`, `RecordAppender`, `RecordSetter`, `RecordDeleter`) via the HostUp API. Used by `github.com/caddy-dns/hostup` as the underlying DNS provider.
 
-**Status**: Complete. 64 unit tests, 14 integration tests against real HostUp API via `-tags=integration`.
+**Status**: Complete. 68 unit tests, 14 integration tests against real HostUp API via `-tags=integration`.
 
 ## Commands
 
@@ -14,21 +14,21 @@ Standalone libdns DNS provider for **HostUp** (hostup.se). Implements all four l
 | Vet | `go vet ./...` |
 | Format | `gofmt -w .` |
 | Tidy deps | `go mod tidy` |
-| Test | `go test -v ./...` (64 tests, ~0.8s) |
+| Test | `go test -v ./...` (68 tests, ~1.1s) |
 | Integration | `HOSTUP_API_TOKEN=xxx go test -v -tags=integration ./...` (14 tests, ~15s) |
 | Lint | `/go/bin/golangci-lint run` (v2.15.0, go1.27.4) |
 
 ## Architecture
 
-Go module (~3011 lines total, ~2095 lines of tests):
+Go module (~3170 lines total, ~2203 lines of tests):
 
 | File | Lines | Purpose |
 |------|-------|---------|
 | `provider.go` | 284 | Standalone `Provider` struct with `APIToken`/`*APIClient` fields; `ensureClient()` for lazy init; all 4 libdns interface methods; `SetRecords` follows the libdns RRset contract (name+type matching via `pairKeyInput`/`pairKeyStored`, in-place update via `applySetRecord`, parity deletion via `deleteStaleRecords`); `DeleteRecords` matches name+type+value via the MX-aware `matchesStoredRecord()` predicate (dot-insensitive name match); interface guards |
-| `client.go` | 225 | `APIClient` — HTTP client with Bearer auth, JSON handling, retry logic (429/5xx, body rebuilt per attempt via `resetBody()`), RFC 7807 `ProblemDetails` errors |
-| `records.go` | 241 | Record type mapping: `toLibdnsRecord()` returns type-specific structs (Address, TXT, CNAME, MX, etc.); `toHostupRecord()` with type-switch; `parseIP()`, `parseSRV()`, `parseCAA()`, `parseMXValue()` helpers; `hostupRecord` API struct |
-| `zone.go` | 166 | `normalizeZone()` canonicalization; zone resolution (`getZoneID()` with in-memory cache, URL-encoded query), CRUD: `getRecords()`, `createRecord()`, `updateRecord()`, `deleteRecord()` |
-| `*_test.go` | 1452 | Unit tests with `httptest.Server` mocks (64 tests total) |
+| `client.go` | 231 | `APIClient` — HTTP client with Bearer auth, JSON handling, retry logic (429/5xx, body rebuilt per attempt via `resetBody()`), RFC 7807 `ProblemDetails` errors |
+| `records.go` | 283 | Record type mapping: `toLibdnsRecord()` returns type-specific structs (Address, TXT, CNAME, MX, etc.); `toHostupRecord()` with type-switch; `parseIP()`, `parseSRV()`/`splitSRVName()`, `parseCAA()`, `parseMXValue()` helpers; `hostupRecord` API struct |
+| `zone.go` | 169 | `normalizeZone()` canonicalization; zone resolution (`getZoneID()` with in-memory cache, URL-encoded query), CRUD: `getRecords()`, `createRecord()`, `updateRecord()`, `deleteRecord()` |
+| `*_test.go` | 1560 | Unit tests with `httptest.Server` mocks (68 tests total) |
 | `integration_test.go` | 643 | Integration tests against real HostUp API (14 tests, `-tags=integration`); every record-creating test registers a `t.Cleanup` name-sweep, and the ACME test covers the certmagic renewal path (new token via `SetRecords`) |
 
 ### Dependency chain
@@ -55,7 +55,7 @@ This module implements the libdns interfaces directly. No template or adapter la
 - `CNAME` → `libdns.CNAME`
 - `MX` → `libdns.MX` (with `Preference` field)
 - `NS` → `libdns.NS`
-- `SRV` → `libdns.SRV` (with `Priority`, `Weight`, `Port` fields)
+- `SRV` → `libdns.SRV` (with `Service`, `Transport`, `Priority`, `Weight`, `Port` fields; `splitSRVName()` strips the `_service._proto` labels from the stored FQDN)
 - `CAA` → `libdns.CAA` (parsed from `"flags tag \"value\"" ` format)
 - Fallback: `libdns.RR` for unsupported types (PTR, SOA, SPF, etc.)
 
@@ -77,4 +77,4 @@ This module implements the libdns interfaces directly. No template or adapter la
 
 ## Cross-repo context
 
-This repo lives under the `libdns` GitHub organization, which defines standard DNS provider interfaces. The `github.com/caddy-dns/hostup` module depends on this package as its underlying DNS provider.
+The Go module path is `github.com/libdns/hostup`, matching the `libdns` GitHub organization that defines the standard DNS provider interfaces this package implements. Note: the current checkout's git remote is `snugmo/libdns-hostup` (a personal fork); if the module is ever published from a different repo, the module path and remote must agree for `go get` to resolve. The `github.com/caddy-dns/hostup` module depends on this package as its underlying DNS provider.
