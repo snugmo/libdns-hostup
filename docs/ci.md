@@ -8,7 +8,7 @@
 
 | Job | What it runs | When |
 |---|---|---|
-| `test` | `go test ./...` (unit tests, httptest-mocked, no network) | always |
+| `test` | `go mod verify` then `go test ./...` (unit tests, httptest-mocked, no network) | always |
 | `lint` | golangci-lint v2.15.0 with the repo's `.golangci.yml` | always |
 | `integration-tests` | `go test -tags=integration ./...` against the live HostUp API | after `test`; the suite self-skips when `HOSTUP_API_TOKEN` is not set |
 
@@ -31,7 +31,7 @@ The integration job is not gated, because the `secrets` context cannot be refere
 
 | Job | What it runs | When |
 |---|---|---|
-| `test` | `go test ./...` | always |
+| `test` | `go mod verify` then `go test ./...` | always |
 | `lint` | golangci-lint v2.15.0 with the repo's `.golangci.yml` | always |
 | `integration` | `go test -tags=integration ./...` | after `test`; self-skips like ci.yaml's |
 | `release` | generates and attests an SPDX SBOM, publishes the release with it as an asset (anchore/sbom-action, actions/attest, softprops/action-gh-release) | after `test` only |

@@ -51,6 +51,8 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Verify module checksums
+        run: go mod verify
       - name: Test
         run: go test ./...
 
