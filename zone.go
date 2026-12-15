@@ -34,29 +34,25 @@ func (c *zoneCache) Set(name, id string) {
 	c.m[name] = id
 }
 
-// normalizeZone returns zone in canonical form: a single trailing dot is
-// trimmed and the name is lowercased. HostUp stores bare, case-insensitive
-// zone names, but callers such as certmagic pass SOA-derived zones with a
-// trailing dot (e.g. "example.com."). Normalizing keeps the zone query, the
-// zone cache key, and record-name construction consistent with the API.
+// normalizeZone returns zone in canonical form: lowercased with a single
+// trailing dot trimmed, matching how HostUp stores zone names. Callers
+// such as certmagic pass SOA-derived zones with a trailing dot.
 func normalizeZone(zone string) string {
 	return strings.ToLower(strings.TrimSuffix(zone, "."))
 }
 
-// getZoneID resolves a zone name to its HostUp zone ID.
-// Uses cache to avoid repeated API calls.
+// getZoneID resolves a zone name to its HostUp zone ID, using the cache.
 func (c *APIClient) getZoneID(ctx context.Context, zone string) (string, error) {
 	zone = normalizeZone(zone)
 
-	// Check cache first
 	if c.zoneCache != nil {
 		if id, ok := c.zoneCache.Get(zone); ok {
 			return id, nil
 		}
 	}
 
-	// Query API for zone by name; url.Values encodes the name, which
-	// matters for IDN zones (non-ASCII is invalid in a raw request target).
+	// url.Values encodes the name, which matters for IDN zones
+	// (non-ASCII is invalid in a raw request target).
 	q := url.Values{"name": {zone}}
 	resp, err := c.get(ctx, "/dns-zones?"+q.Encode(), nil)
 	if err != nil {
@@ -79,7 +75,6 @@ func (c *APIClient) getZoneID(ctx context.Context, zone string) (string, error) 
 
 	zoneID := result.Data[0].ID
 
-	// Cache the result
 	if c.zoneCache != nil {
 		c.zoneCache.Set(zone, zoneID)
 	}
@@ -87,10 +82,8 @@ func (c *APIClient) getZoneID(ctx context.Context, zone string) (string, error) 
 	return zoneID, nil
 }
 
-// getRecords fetches all records for a zone. The HostUp records
-// endpoint returns the full record list in a single response (the
-// response carries no cursor or pagination fields), so no paging loop
-// is needed here.
+// getRecords fetches all records for a zone. The endpoint returns the
+// full list in a single response; there is no pagination to handle.
 func (c *APIClient) getRecords(ctx context.Context, zoneID string) ([]hostupRecord, error) {
 	url := fmt.Sprintf("/dns-zones/%s/records", zoneID)
 
@@ -160,7 +153,7 @@ func (c *APIClient) deleteRecord(ctx context.Context, zoneID, recordID string) e
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// DELETE returns 204 No Content on success
+	// DELETE returns 204 No Content on success.
 	if resp.StatusCode != http.StatusNoContent {
 		return checkResponse(resp)
 	}

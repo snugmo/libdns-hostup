@@ -197,9 +197,8 @@ func TestAPIClient_ServerErrorRetry(t *testing.T) {
 	}
 }
 
-// TestAPIClient_PostRetryResendsBody is a regression test: the http client
-// consumes req.Body while sending, so before the fix a POST retried after a
-// 5xx re-sent an empty body. Each attempt must carry the full JSON.
+// TestAPIClient_PostRetryResendsBody is a regression test: a POST retried
+// after a 5xx must re-send the full body, not an empty one.
 func TestAPIClient_PostRetryResendsBody(t *testing.T) {
 	const wantBody = `{"name":"www.example.com"}`
 	seenBodies := make([]string, 0, 2)
@@ -236,9 +235,7 @@ func TestAPIClient_PostRetryResendsBody(t *testing.T) {
 }
 
 // TestAPIClient_RateLimitExhausted is a regression test: when every attempt
-// is rate-limited, do() used to return (nil, nil) — the 429 branch never set
-// lastErr — and callers deferred resp.Body.Close() on a nil response, which
-// panicked. After exhausting the retries an error must be returned.
+// is rate-limited, do() must return an error, not (nil, nil).
 func TestAPIClient_RateLimitExhausted(t *testing.T) {
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -70,12 +70,10 @@ func (p *Provider) AppendRecords(ctx context.Context, zone string, records []lib
 }
 
 // SetRecords sets the records in the zone, per the libdns RecordSetter
-// contract: for each (name, type) pair in the input, the zone ends up
-// containing exactly the provided records for that pair, and no other
-// records are affected. Existing records are matched by name and type —
-// not by value, which is what is being set — and updated in place; stored
-// records of a pair beyond the input are deleted. It returns the records
-// that were set.
+// contract: records are matched by (name, type), not by value — a stored
+// record of an input pair is updated in place, surplus stored records of
+// that pair are deleted, and other records are unaffected. It returns
+// the records that were set.
 func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns.Record) ([]libdns.Record, error) {
 	zone = normalizeZone(zone)
 
@@ -98,9 +96,8 @@ func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns
 		inputPairs[pairKeyInput(r.RR(), zone)] = true
 	}
 
-	// IDs of existing records already updated by an earlier input record,
-	// so that two input records of the same pair never update the same
-	// stored record.
+	// Stored-record IDs already updated, so two input records of the
+	// same pair never update the same stored record.
 	consumed := make(map[string]bool)
 
 	var set []libdns.Record
@@ -115,8 +112,6 @@ func (p *Provider) SetRecords(ctx context.Context, zone string, records []libdns
 		set = append(set, rec)
 	}
 
-	// Parity: for each pair in the input, any stored record of that pair
-	// that was not updated in place must not remain in the zone.
 	if err := p.deleteStaleRecords(ctx, zoneID, existing, consumed, inputPairs); err != nil {
 		return set, err
 	}
@@ -137,7 +132,6 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 		return nil, fmt.Errorf("resolve zone: %w", err)
 	}
 
-	// Fetch existing records to find matches
 	existing, err := p.client.getRecords(ctx, zoneID)
 	if err != nil {
 		return nil, fmt.Errorf("get existing records: %w", err)
@@ -145,7 +139,6 @@ func (p *Provider) DeleteRecords(ctx context.Context, zone string, records []lib
 
 	var deleted []libdns.Record
 	for _, r := range records {
-		// Find and delete matching records
 		matches := findMatchingRecords(existing, r, zone)
 		for _, match := range matches {
 			err := p.client.deleteRecord(ctx, zoneID, match.ID)
@@ -233,9 +226,8 @@ func normalizeName(name string) string {
 }
 
 // pairKeyInput renders the (name, type) pair of an input record as a
-// string key: the type plus the normalized bare FQDN the record refers
-// to. An input name is zone-relative (or a dot-terminated FQDN) and is
-// absolutized against the zone.
+// string key. Input names are zone-relative (or dot-terminated FQDNs),
+// so they are absolutized against the zone first.
 func pairKeyInput(rr libdns.RR, zone string) string {
 	return rr.Type + "\x00" + normalizeName(libdns.AbsoluteName(rr.Name, zone))
 }
@@ -248,8 +240,8 @@ func pairKeyStored(r *hostupRecord) string {
 
 // matchesStoredRecord reports whether a stored record matches the target:
 // same type, name (ignoring a single trailing dot), and value. MX values
-// are compared target-to-target, because stored values hold the bare
-// target while RR().Data holds "priority target".
+// compare target-to-target: stored values hold the bare target while
+// RR().Data holds "priority target".
 func matchesStoredRecord(stored *hostupRecord, rr libdns.RR, targetName string) bool {
 	if stored.Type != rr.Type || normalizeName(stored.Name) != normalizeName(targetName) {
 		return false

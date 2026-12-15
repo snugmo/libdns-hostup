@@ -1,39 +1,9 @@
-# Release — publish a GitHub Release when a git tag is pushed. The
-# release body is the annotated tag's message (the curated release
-# notes); a lightweight tag (no message of its own) falls back to
-# GitHub's auto-generated notes.
-#
-# Trigger: push a tag like `v0.3.0` (any tag matching `v*`).
-#
-# The tag is verified before it is published: the release job needs the
-# test job, so a tagged commit whose unit tests fail does not become a
-# release. The lint and integration jobs mirror ci.yaml (the
-# integration suite self-skips without a HostUp API token) so the
-# published commit is exactly the one the standing gate checks.
-#
-# The release also carries an SPDX SBOM of the module's Go dependencies
-# (anchore/sbom-action workspace scan) and a source archive of the
-# tagged commit, attached as release assets. The source archive is the
-# subject of a Sigstore-signed SBOM attestation (actions/attest) made
-# under this workflow's OIDC identity; after publishing, the job
-# downloads the archive and verifies its attestation end to end
-# (gh attestation verify), so a broken chain fails the job instead of
-# being discovered by a consumer.
-#
-# Runs on ubuntu-26.04, the same pinned runner as ci.yaml: this
-# workflow builds no binaries, so there is no build-reproducibility
-# reason to use a different OS than the one the standing gate runs on.
-#
-# Every action is pinned to a commit SHA (the tag the SHA came from is
-# kept in a trailing comment): a mutable tag on a third-party repo is a
-# supply-chain hole, and the SHA makes each run auditable down to the
-# exact action code that ran. Re-pinning is a deliberate, reviewed
-# change.
-#
-# The checkouts use persist-credentials: false: no step pushes to the
-# git remote (the release job's tag fetch works unauthenticated — the
-# repo is public), so the GITHUB_TOKEN never sits in .git/config inside
-# a workspace.
+# Release — publish a GitHub Release when a tag matching `v*` is pushed.
+# The release body is the annotated tag's message; assets are an SPDX SBOM
+# and a source archive of the tagged commit, the latter attested with the
+# SBOM as predicate and verified after publishing. Rationale for the
+# runner pinning, SHA-pinned actions, permissions, and credential choices:
+# docs/ci.md.
 name: Release
 
 on:
@@ -101,49 +71,32 @@ jobs:
   release:
     needs: [test]
     runs-on: ubuntu-26.04
-    # This job-level block replaces the top-level permissions for this
-    # job. `contents: write` publishes the release (and uploads the
-    # SBOM asset) and subsumes the read the checkout below needs.
-    # `id-token` mints the OIDC token the SBOM attestation is made
-    # under, `attestations: write` persists it in GitHub's attestation
-    # store, and `artifact-metadata: write` is required by
-    # actions/attest.
+    # contents: write publishes the release and its assets; the other
+    # three are required by actions/attest (docs/ci.md).
     permissions:
       contents: write
       id-token: write
       attestations: write
       artifact-metadata: write
     steps:
-      # The tag's commit — and, via the fetch in the next step, the
-      # annotated tag's message: the release body comes from the tag.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The release body is the annotated tag's message (the curated
-      # release notes). GitHub's auto-generated notes (a changelog
-      # link and a commit list) are not a substitute, so softprops'
-      # generate_release_notes stays on only for lightweight tags
-      # that carry no message of their own.
+      # The release body is the annotated tag's message; auto-generated
+      # notes are the fallback for lightweight tags (docs/ci.md).
       - name: Read the tag's release notes
         id: notes
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
-          # Make sure the annotated tag object itself is present,
-          # not just the commit it points at (a lightweight tag
-          # fetches only the commit).
+          # Checkout brings the tag's commit but not the tag object.
           git fetch origin "refs/tags/${tag}:refs/tags/${tag}" --force
           if [[ "$(git cat-file -t "refs/tags/${tag}")" == "tag" ]]; then
-            # The tag object is a header (object/type/tag/tagger),
-            # one blank line, then the message: keep the message.
+            # Strip the header (object/type/tag/tagger), keep the message.
             git cat-file -p "refs/tags/${tag}" | sed -n '/^$/,$p' | tail -n +2 > release-notes.md
             echo "file=release-notes.md" >> "${GITHUB_OUTPUT}"
             echo "annotated=true" >> "${GITHUB_OUTPUT}"
           fi
-      # The workspace-scan SBOM documents the Go module dependencies
-      # (from go.mod/go.sum) this release is built from. It is written
-      # to the workspace, uploaded as a release asset below, and used
-      # as the attestation predicate in the next steps.
       - name: Generate SBOM
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
@@ -151,23 +104,15 @@ jobs:
           format: spdx-json
           upload-release-assets: false
           upload-artifact: false
-      # actions/attest requires a subject: the SBOM is the predicate,
-      # not the subject. This module builds no binary, so the subject
-      # is a source archive of the tagged commit — the artifact a
-      # consumer would actually build from. It is published as a
-      # release asset alongside the SBOM.
+      # actions/attest requires a subject and treats the SBOM as the
+      # predicate; this module builds no binary, so the subject is a
+      # source archive of the tagged commit.
       - name: Create source archive
         run: |
           set -euo pipefail
           git archive --format=tar.gz \
             --prefix="hostup-${GITHUB_REF_NAME}/" \
             --output="hostup-${GITHUB_REF_NAME}-src.tar.gz" HEAD
-      # Attest the source archive with an SBOM predicate, signed by
-      # this workflow's OIDC identity. The attestation is stored in
-      # GitHub's attestations API (a separate store from release
-      # assets) and appears as a "Release attestation" row on the
-      # release page; verify with
-      # `gh attestation verify hostup-*-src.tar.gz -R <repo>`.
       - name: Attest the source archive
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -181,31 +126,20 @@ jobs:
             sbom.spdx.json
             hostup-*-src.tar.gz
           generate_release_notes: ${{ steps.notes.outputs.annotated == 'true' && 'false' || 'true' }}
-      # Post-publish self-check: download the source archive from the
-      # published release and verify its attestation end to end — the
-      # asset's digest must match an attestation in the store, the
-      # Sigstore signature must verify, and the attestation must have
-      # been minted by this very workflow (pinned via
-      # --signer-workflow). A broken chain fails the job instead of
-      # being discovered by a consumer. The store query can lag the
-      # attestation briefly, so retry a few times before failing; the
-      # release itself is already public by then and stays public.
+      # Self-check: the published archive's attestation must verify
+      # against this workflow's identity. Retries absorb the brief lag
+      # between attestation and store availability.
       - name: Verify the published source archive attestation
         env:
           GH_REPO: ${{ github.repository }}
-          # gh refuses to run in Actions without a token, even against a
-          # public repo. The first v0.3.1 attempt failed on exactly this.
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/verify
           gh release download "${GITHUB_REF_NAME}" --pattern "hostup-*-src.tar.gz" --dir /tmp/verify
           archive="$(echo /tmp/verify/hostup-*-src.tar.gz)"
-          # The default predicate type gh verifies is SLSA provenance;
-          # ours is an SBOM attestation (actions/attest derives the type
-          # from the SBOM: syft's SPDX-2.3 output attests as
-          # https://spdx.dev/Document/v2.3), so it must be named or the
-          # store query 404s.
+          # gh defaults to the SLSA provenance predicate type; ours is
+          # an SPDX SBOM attestation, so the type must be named.
           for attempt in 1 2 3; do
             if gh attestation verify "${archive}" \
                 --repo "${GH_REPO}" \

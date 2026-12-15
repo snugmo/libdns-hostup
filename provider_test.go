@@ -136,10 +136,9 @@ func TestSetRecords_Create(t *testing.T) {
 	}
 }
 
-// TestSetRecords_Update is the regression test for the
-// duplicate-record-creation defect: setting a changed value for an
-// existing (name, type) pair must update the stored record in place
-// (PUT), never create a new one (POST).
+// TestSetRecords_Update is the regression test for duplicate record
+// creation: setting a changed value for an existing (name, type) pair
+// must update in place (PUT), never create a new one (POST).
 func TestSetRecords_Update(t *testing.T) {
 	var putCalls, postCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -204,9 +203,8 @@ func TestSetRecords_Update(t *testing.T) {
 	}
 }
 
-// TestSetRecords_UpdateRemovesStale covers the libdns parity rule: when
-// the zone holds more records of a pair than the input provides, the
-// surplus is deleted so the RRset contains exactly the input records.
+// TestSetRecords_UpdateRemovesStale covers the libdns parity rule: surplus
+// stored records of an input pair are deleted, leaving exactly the input.
 func TestSetRecords_UpdateRemovesStale(t *testing.T) {
 	var putCalls, postCalls, deleteCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -274,9 +272,8 @@ func TestSetRecords_UpdateRemovesStale(t *testing.T) {
 	}
 }
 
-// TestSetRecords_GrowsRRset covers the other direction: the input carries
-// more records of a pair than the zone holds, so the existing record is
-// updated in place and the remainder is created, with nothing deleted.
+// TestSetRecords_GrowsRRset covers the other direction: input beyond the
+// stored records is created, with nothing deleted.
 func TestSetRecords_GrowsRRset(t *testing.T) {
 	var putCalls, postCalls, deleteCalls int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -389,8 +386,7 @@ func TestDeleteRecords(t *testing.T) {
 }
 
 // TestFindMatchingRecords_Value pins the delete-path predicate: name,
-// type, and value must all match (MX values compare target-to-target, see
-// TestFindMatchingRecords_MX).
+// type, and value must all match.
 func TestFindMatchingRecords_Value(t *testing.T) {
 	existing := []hostupRecord{
 		{ID: "rec_1", Type: "A", Name: "www.example.com", Value: "1.2.3.4"},
@@ -410,11 +406,9 @@ func TestFindMatchingRecords_Value(t *testing.T) {
 	}
 }
 
-// TestDeleteRecords_TrailingDotZone is a regression test for the DNS-01
-// leftover bug: certmagic passes the SOA-derived zone with a trailing dot.
-// The mock mimics HostUp, which only recognises the bare zone name and
-// stores records with dot-less FQDNs. Before the fix, the dotted zone made
-// the name match fail silently and the record was never deleted.
+// TestDeleteRecords_TrailingDotZone is a regression test for DNS-01
+// leftovers: certmagic passes the SOA-derived zone with a trailing dot,
+// and the match must still find the dot-less stored records.
 func TestDeleteRecords_TrailingDotZone(t *testing.T) {
 	var zoneQuery string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -467,8 +461,7 @@ func TestDeleteRecords_TrailingDotZone(t *testing.T) {
 }
 
 // TestFindMatchingRecords_TrailingDotZone verifies the dot-insensitive
-// name comparison: a dotted target name must still match a dot-less
-// stored name.
+// name comparison.
 func TestFindMatchingRecords_TrailingDotZone(t *testing.T) {
 	existing := []hostupRecord{
 		{ID: "rec_2", Type: "TXT", Name: "_acme-challenge.example.com", Value: "token123"},
@@ -481,11 +474,9 @@ func TestFindMatchingRecords_TrailingDotZone(t *testing.T) {
 	}
 }
 
-// TestFindMatchingRecords_MX is a regression test: DeleteRecords matches
-// through findMatchingRecords, which compared the stored MX value (bare
-// target) against RR().Data ("priority target") and never matched, so MX
-// records could be set but never deleted. Stored and target now compare
-// target-to-target.
+// TestFindMatchingRecords_MX is a regression test: MX values compare
+// target-to-target, since stored values hold the bare target while
+// RR().Data holds "priority target".
 func TestFindMatchingRecords_MX(t *testing.T) {
 	p := 10
 	existing := []hostupRecord{
@@ -510,8 +501,8 @@ func TestFindMatchingRecords_MX(t *testing.T) {
 }
 
 // TestDeleteRecords_MX is the end-to-end regression test for the same bug:
-// an MX record stored with a bare target and a separate priority field must
-// be found and deleted when the caller passes a libdns.MX.
+// an MX stored with a bare target and separate priority must be found and
+// deleted when the caller passes a libdns.MX.
 func TestDeleteRecords_MX(t *testing.T) {
 	p := 10
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

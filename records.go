@@ -91,7 +91,6 @@ func toLibdnsRecord(r hostupRecord, zoneName string) libdns.Record {
 func toHostupRecord(r libdns.Record, zoneName string) hostupRecord {
 	name := libdns.AbsoluteName(r.RR().Name, zoneName)
 
-	// Handle type-specific record structs
 	switch rec := r.(type) {
 	case libdns.Address:
 		return hostupRecord{
@@ -167,7 +166,6 @@ func toHostupRecord(r libdns.Record, zoneName string) hostupRecord {
 		hrec.TTL = int(rr.TTL.Seconds())
 	}
 
-	// Parse MX priority from Data for generic RR records
 	if rr.Type == "MX" {
 		if priority, target, ok := parseMXValue(rr.Data); ok {
 			hrec.Value = target
@@ -201,24 +199,18 @@ func parseIP(s string) (netip.Addr, bool) {
 	return ip, true
 }
 
-// parseSRV parses an SRV record from a HostUp record. HostUp stores SRV
-// names as the full FQDN including the "_service._proto" prefixes
-// (e.g. "_sip._tcp.example.com"); libdns.SRV wants those split into
-// Service and Transport with the bare owner name, and rebuilds the
-// FQDN itself in RR(). If the leading labels are not underscored, the
-// full name is kept as-is (libdns uses it verbatim when Service and
-// Transport are empty).
+// parseSRV parses an SRV record from a HostUp record. HostUp stores the
+// full FQDN including the "_service._proto" prefixes; libdns.SRV wants
+// those split into Service and Transport. Unparsable names are kept
+// verbatim (libdns uses the name as-is when Service/Transport are empty).
 func parseSRV(r hostupRecord, zoneName string, ttl time.Duration) *libdns.SRV {
 	if r.Priority == nil || r.Weight == nil || r.Port == nil {
 		return nil
 	}
 	service, transport, owner, ok := splitSRVName(r.Name, zoneName)
 	if !ok {
-		// Keep the full name (minus a trailing dot) with empty
-		// Service/Transport so SRV.RR() returns it verbatim. Note
-		// libdns.RelativeName cannot be used here: it strips a zone
-		// suffix without checking label boundaries, mangling e.g. an
-		// apex "_sip._tcp.example.com" into "_sip._tcp".
+		// Not RelativeName: it strips a zone suffix without checking
+		// label boundaries, mangling e.g. an apex "_sip._tcp.example.com".
 		service, transport = "", ""
 		owner = strings.TrimSuffix(r.Name, ".")
 	}
@@ -234,10 +226,9 @@ func parseSRV(r hostupRecord, zoneName string, ttl time.Duration) *libdns.SRV {
 	}
 }
 
-// splitSRVName splits a stored SRV FQDN into its service, transport and
-// owner-name parts, relative to zoneName. It reports false if the name
-// does not start with the expected "_service._proto." labels or cannot
-// be expressed relative to the zone.
+// splitSRVName splits a stored SRV FQDN into service, transport and
+// owner-name parts relative to zoneName. It reports false if the name
+// does not start with "_service._proto." labels or is a zone apex.
 func splitSRVName(name, zoneName string) (service, transport, owner string, ok bool) {
 	name = strings.TrimSuffix(name, ".")
 	labels := strings.Split(name, ".")
@@ -249,9 +240,8 @@ func splitSRVName(name, zoneName string) (service, transport, owner string, ok b
 	owner = strings.Join(labels[2:], ".")
 	rel := libdns.RelativeName(owner, zoneName)
 	if rel == "" || rel == "@" {
-		// Zone apex: "@" is fine, but an empty owner would make the
-		// FQDN rebuild in SRV.RR() lose the zone. Treat as unparseable
-		// so the caller keeps the full name.
+		// Apex: SRV.RR() cannot rebuild the FQDN from "@", so the
+		// caller keeps the full name instead.
 		return "", "", "", false
 	}
 	return service, transport, rel, true
@@ -276,7 +266,6 @@ func parseCAA(value string) *caaRecord {
 	}
 	caa := &caaRecord{Flags: uint8(flags), Tag: parts[1]}
 	if len(parts) == 3 {
-		// Remove surrounding quotes if present
 		caa.Value = strings.Trim(parts[2], "\"")
 	}
 	return caa

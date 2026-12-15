@@ -87,14 +87,9 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 			continue
 		}
 
-		// Handle rate limiting
 		if resp.StatusCode == http.StatusTooManyRequests {
 			_ = resp.Body.Close()
-			// Record the reason before continuing: if every attempt is
-			// rate-limited, the loop below must still return an error —
-			// returning (nil, nil) makes callers panic on the nil
-			// response (they defer resp.Body.Close() behind an err
-			// check only).
+			// Set lastErr: an exhausted loop must return an error, not (nil, nil).
 			lastErr = fmt.Errorf("rate limited (HTTP %d)", resp.StatusCode)
 			if err := waitRetryDelay(ctx, parseRetryAfter(resp.Header)); err != nil {
 				return nil, err
@@ -102,7 +97,6 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 			continue
 		}
 
-		// Handle server errors (retryable)
 		if resp.StatusCode >= http.StatusInternalServerError {
 			body, _ := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
@@ -117,8 +111,8 @@ func (c *APIClient) do(ctx context.Context, req *http.Request) (*http.Response, 
 }
 
 // resetBody rebuilds the request body before a retry: the http client
-// consumes req.Body while sending, so without this a retried request
-// would re-send an empty body.
+// consumes req.Body while sending, so a retried request would otherwise
+// re-send an empty body.
 func resetBody(req *http.Request) error {
 	if req.GetBody == nil {
 		return nil
@@ -209,7 +203,7 @@ func parseRetryAfter(header http.Header) time.Duration {
 			return time.Duration(seconds) * time.Second
 		}
 	}
-	return 1 * time.Second // default retry delay
+	return 1 * time.Second
 }
 
 // checkResponse checks the HTTP response and returns an error if it's not successful.
@@ -221,7 +215,6 @@ func checkResponse(resp *http.Response) error {
 	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 
-	// Try to parse as Problem Details
 	var pd ProblemDetails
 	if err := json.Unmarshal(body, &pd); err == nil && pd.Code != "" {
 		return pd

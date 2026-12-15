@@ -36,12 +36,10 @@ func uniqueName(prefix string) string {
 	return fmt.Sprintf("%s-%d", prefix, time.Now().UnixNano())
 }
 
-// cleanupRecords registers a t.Cleanup hook that deletes every record in
-// the zone whose name contains the (unique) test name, so a mid-test
-// failure leaves nothing behind. On the success path the test's own
-// deletes already ran and the sweep is a no-op. Transient API errors
-// (the zone rate-limits under burst load) are retried, and a zone that
-// is not provably clean after all attempts fails the test.
+// cleanupRecords registers a t.Cleanup hook that sweeps every record whose
+// name contains the unique test name, so a mid-test failure leaves nothing
+// behind. Transient API errors are retried; a zone that is not provably
+// clean after all attempts fails the test.
 func cleanupRecords(t *testing.T, client *APIClient, ctx context.Context, zoneID, name string) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -463,10 +461,7 @@ func TestIntegration_ProviderSetRecords(t *testing.T) {
 	}
 	t.Logf("SetRecords updated: %s %s", set2[0].RR().Name, set2[0].RR().Data)
 
-	// The update must have happened in place: exactly one record for this
-	// name, carrying the new value. An implementation that matches on the
-	// value would have created a second record and left the old value
-	// behind.
+	// The update must have happened in place: exactly one record, new value.
 	after, err := client.getRecords(ctx, zoneID)
 	if err != nil {
 		t.Fatalf("getRecords after update error: %v", err)
@@ -553,14 +548,10 @@ func TestIntegration_APIResponseStructure(t *testing.T) {
 	}
 }
 
-// TestIntegration_ProviderACMETrailingDotZone mirrors certmagic's exact
-// DNS-01 path, including renewal: the zone is passed with the trailing
-// dot that a public SOA lookup produces. The first validation is appended;
-// a renewal must update the existing record in place via SetRecords (the
-// value changes, so a value-matching implementation would create a
-// duplicate and leave the old token behind); cleanup deletes it. Before
-// the trailing-dot name-matching fix, the delete silently matched
-// nothing, leaving the record behind.
+// TestIntegration_ProviderACMETrailingDotZone mirrors certmagic's DNS-01
+// path including renewal: the zone carries the trailing dot a public SOA
+// lookup produces, and a renewal must update the existing record in place
+// via SetRecords rather than duplicate it.
 func TestIntegration_ProviderACMETrailingDotZone(t *testing.T) {
 	token := getTestToken(t)
 	client := NewAPIClient(token)
