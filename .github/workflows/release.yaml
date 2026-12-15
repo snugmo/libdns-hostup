@@ -14,7 +14,10 @@
 # The release also carries an SPDX SBOM of the module's Go dependencies
 # (anchore/sbom-action workspace scan), attached as a release asset and
 # attested with a Sigstore-signed in-toto attestation (actions/attest)
-# under this workflow's OIDC identity.
+# under this workflow's OIDC identity; after publishing, the job
+# downloads the asset and verifies its attestation end to end
+# (gh attestation verify), so a broken chain fails the job instead of
+# being discovered by a consumer.
 #
 # Runs on ubuntu-26.04, the same pinned runner as ci.yaml: this
 # workflow builds no binaries, so there is no build-reproducibility
@@ -163,3 +166,29 @@ jobs:
           files: |
             sbom.spdx.json
           generate_release_notes: ${{ steps.notes.outputs.annotated == 'true' && 'false' || 'true' }}
+      # Post-publish self-check: download the SBOM from the published
+      # release and verify its attestation end to end — the asset's
+      # digest must match an attestation in the store, the Sigstore
+      # signature must verify, and the attestation must have been
+      # minted by this very workflow (pinned via --signer-workflow).
+      # A broken chain fails the job instead of being discovered by a
+      # consumer. The store query can lag the attestation briefly, so
+      # retry a few times before failing; the release itself is
+      # already public by then and stays public.
+      - name: Verify the published SBOM attestation
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/verify
+          gh release download "${GITHUB_REF_NAME}" --pattern "sbom.spdx.json" --dir /tmp/verify
+          for attempt in 1 2 3; do
+            if gh attestation verify "/tmp/verify/sbom.spdx.json" \
+                --signer-workflow "${GH_REPO}/.github/workflows/release.yaml"; then
+              exit 0
+            fi
+            echo "attempt ${attempt}: attestation verification failed; retrying" >&2
+            sleep 5
+          done
+          echo "::error::the published SBOM's attestation could not be verified after 3 attempts" >&2
+          exit 1
