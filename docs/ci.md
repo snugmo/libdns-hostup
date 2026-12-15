@@ -36,7 +36,7 @@ The integration job is not gated, because the `secrets` context cannot be refere
 | `integration` | `go test -tags=integration ./...` | after `test`; self-skips like ci.yaml's |
 | `release` | publishes the release (softprops/action-gh-release) | after `test` only |
 
-Only `release` waits on `test`: the unit tests are what must pass before a tagged commit becomes a release. `lint` and `integration` run in parallel and mirror ci.yaml, so a tag push gets the same full picture as a push to `main` — without blocking the publish. (Flue's release job instead waits on its build job, because the release's assets come from that build; this module publishes no assets, so the only dependency is the test gate.)
+`lint` is the only job with no dependencies; `integration` and `release` both list `needs: [test]`, mirroring ci.yaml where the integration job also waits on `test`. What matters is the gate: the unit tests must pass before a tagged commit becomes a release. The integration job mirrors ci.yaml but does not block the publish, so a tag push gets the same full picture as a push to `main`. (Flue's release job instead waits on its build job, because the release's assets come from that build; this module publishes no assets, so the only dependency is the test gate.)
 
 ### Configuration choices
 
