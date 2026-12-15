@@ -1,0 +1,28 @@
+# Dependabot keeps the workflow action pins and the module's single Go
+# dependency fresh. Rationale: action pins must be commit SHAs
+# (docs/ci.md), and re-pinning is a deliberate, reviewed change —
+# Dependabot opens a PR per bump, and the pull_request trigger runs the
+# standing gate on it before anything merges.
+#
+# Gotcha: Dependabot updates the pinned SHA, but the trailing
+# "# vX.Y.Z" comment is not reliably updated with it
+# (dependabot-core#4691) — fix the comment by hand when reviewing a
+# Dependabot PR, or the provenance record goes stale.
+#
+# The 7-day cooldown (Dependabot's default is 3) gives freshly
+# published versions a settling window, so a compromised release has
+# to survive it before an automatic update picks it up.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+  - package-ecosystem: "gomod"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
