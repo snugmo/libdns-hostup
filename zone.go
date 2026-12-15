@@ -87,7 +87,10 @@ func (c *APIClient) getZoneID(ctx context.Context, zone string) (string, error) 
 	return zoneID, nil
 }
 
-// getRecords fetches all records for a zone, handling pagination.
+// getRecords fetches all records for a zone. The HostUp records
+// endpoint returns the full record list in a single response (the
+// response carries no cursor or pagination fields), so no paging loop
+// is needed here.
 func (c *APIClient) getRecords(ctx context.Context, zoneID string) ([]hostupRecord, error) {
 	url := fmt.Sprintf("/dns-zones/%s/records", zoneID)
 
