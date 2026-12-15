@@ -68,7 +68,7 @@ func toLibdnsRecord(r hostupRecord, zoneName string) libdns.Record {
 	case "NS":
 		return libdns.NS{Name: name, TTL: ttl, Target: r.Value}
 	case "SRV":
-		if srv := parseSRV(r); srv != nil {
+		if srv := parseSRV(r, zoneName, ttl); srv != nil {
 			return *srv
 		}
 	case "CAA":
@@ -201,18 +201,60 @@ func parseIP(s string) (netip.Addr, bool) {
 	return ip, true
 }
 
-// parseSRV parses an SRV record from a HostUp record.
-func parseSRV(r hostupRecord) *libdns.SRV {
+// parseSRV parses an SRV record from a HostUp record. HostUp stores SRV
+// names as the full FQDN including the "_service._proto" prefixes
+// (e.g. "_sip._tcp.example.com"); libdns.SRV wants those split into
+// Service and Transport with the bare owner name, and rebuilds the
+// FQDN itself in RR(). If the leading labels are not underscored, the
+// full name is kept as-is (libdns uses it verbatim when Service and
+// Transport are empty).
+func parseSRV(r hostupRecord, zoneName string, ttl time.Duration) *libdns.SRV {
 	if r.Priority == nil || r.Weight == nil || r.Port == nil {
 		return nil
 	}
-	return &libdns.SRV{
-		Name:     libdns.RelativeName(r.Name, ""),
-		Priority: uint16(*r.Priority),
-		Weight:   uint16(*r.Weight),
-		Port:     uint16(*r.Port),
-		Target:   r.Value,
+	service, transport, owner, ok := splitSRVName(r.Name, zoneName)
+	if !ok {
+		// Keep the full name (minus a trailing dot) with empty
+		// Service/Transport so SRV.RR() returns it verbatim. Note
+		// libdns.RelativeName cannot be used here: it strips a zone
+		// suffix without checking label boundaries, mangling e.g. an
+		// apex "_sip._tcp.example.com" into "_sip._tcp".
+		service, transport = "", ""
+		owner = strings.TrimSuffix(r.Name, ".")
 	}
+	return &libdns.SRV{
+		Service:   service,
+		Transport: transport,
+		Name:      owner,
+		TTL:       ttl,
+		Priority:  uint16(*r.Priority),
+		Weight:    uint16(*r.Weight),
+		Port:      uint16(*r.Port),
+		Target:    r.Value,
+	}
+}
+
+// splitSRVName splits a stored SRV FQDN into its service, transport and
+// owner-name parts, relative to zoneName. It reports false if the name
+// does not start with the expected "_service._proto." labels or cannot
+// be expressed relative to the zone.
+func splitSRVName(name, zoneName string) (service, transport, owner string, ok bool) {
+	name = strings.TrimSuffix(name, ".")
+	labels := strings.Split(name, ".")
+	if len(labels) < 3 || !strings.HasPrefix(labels[0], "_") || !strings.HasPrefix(labels[1], "_") {
+		return "", "", "", false
+	}
+	service = strings.TrimPrefix(labels[0], "_")
+	transport = strings.TrimPrefix(labels[1], "_")
+	owner = strings.Join(labels[2:], ".")
+	rel := libdns.RelativeName(owner, zoneName)
+	if rel == "" || rel == "@" {
+		// Zone apex: "@" is fine, but an empty owner would make the
+		// FQDN rebuild in SRV.RR() lose the zone. Treat as unparseable
+		// so the caller keeps the full name.
+		return "", "", "", false
+	}
+	return service, transport, rel, true
 }
 
 // caaRecord holds parsed CAA fields.

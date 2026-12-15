@@ -80,6 +80,44 @@ func TestToLibdnsRecord(t *testing.T) {
 			},
 		},
 		{
+			name: "SRV record",
+			input: hostupRecord{
+				ID:       "drr_srv",
+				Type:     "SRV",
+				Name:     "_sip._tcp.www.example.com",
+				Value:    "sip.example.com",
+				TTL:      3600,
+				Priority: func() *int { p := 10; return &p }(),
+				Weight:   func() *int { p := 20; return &p }(),
+				Port:     func() *int { p := 5060; return &p }(),
+			},
+			want: libdns.RR{
+				Type: "SRV",
+				Name: "_sip._tcp.www",
+				Data: "10 20 5060 sip.example.com",
+				TTL:  3600 * time.Second,
+			},
+		},
+		{
+			name: "SRV record at apex keeps full name",
+			input: hostupRecord{
+				ID:       "drr_srv_apex",
+				Type:     "SRV",
+				Name:     "_sip._tcp.example.com",
+				Value:    "sip.example.com",
+				TTL:      3600,
+				Priority: func() *int { p := 0; return &p }(),
+				Weight:   func() *int { p := 0; return &p }(),
+				Port:     func() *int { p := 5060; return &p }(),
+			},
+			want: libdns.RR{
+				Type: "SRV",
+				Name: "_sip._tcp.example.com",
+				Data: "0 0 5060 sip.example.com",
+				TTL:  3600 * time.Second,
+			},
+		},
+		{
 			name: "ACME challenge record",
 			input: hostupRecord{
 				ID:    "drr_acme",
@@ -198,6 +236,47 @@ func TestToHostupRecord(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestSRVRoundTrip guards against name duplication: toHostupRecord
+// rebuilds the FQDN from SRV.RR() (which prepends "_service._proto"),
+// and parseSRV must strip those labels again so a
+// GetRecords → SetRecords round trip does not append the zone twice.
+func TestSRVRoundTrip(t *testing.T) {
+	const zone = "example.com"
+	orig := libdns.SRV{
+		Service:   "sip",
+		Transport: "tcp",
+		Name:      "www",
+		TTL:       3600 * time.Second,
+		Priority:  10,
+		Weight:    20,
+		Port:      5060,
+		Target:    "sip.example.com",
+	}
+
+	stored := toHostupRecord(orig, zone)
+	if stored.Name != "_sip._tcp.www.example.com" {
+		t.Fatalf("stored name = %q, want %q", stored.Name, "_sip._tcp.www.example.com")
+	}
+	if stored.Priority == nil || *stored.Priority != 10 || stored.Weight == nil || *stored.Weight != 20 || stored.Port == nil || *stored.Port != 5060 {
+		t.Fatalf("unexpected SRV fields: %+v", stored)
+	}
+
+	got, ok := toLibdnsRecord(stored, zone).(libdns.SRV)
+	if !ok {
+		t.Fatalf("toLibdnsRecord did not return libdns.SRV")
+	}
+	if got.Service != "sip" || got.Transport != "tcp" || got.Name != "www" {
+		t.Errorf("Service/Transport/Name = %q/%q/%q, want sip/tcp/www", got.Service, got.Transport, got.Name)
+	}
+	if got.TTL != orig.TTL || got.Priority != orig.Priority || got.Weight != orig.Weight || got.Port != orig.Port || got.Target != orig.Target {
+		t.Errorf("SRV fields differ after round trip: %+v, want %+v", got, orig)
+	}
+	// The rebuilt FQDN must match the original SRV's RR() name.
+	if got.RR().Name != orig.RR().Name {
+		t.Errorf("rebuilt SRV name = %q, want %q", got.RR().Name, orig.RR().Name)
 	}
 }
 
