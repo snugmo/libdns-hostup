@@ -1,6 +1,6 @@
 # CI
 
-`.github/workflows/ci.yaml` runs on every push to `main` and is the standing gate for the branch; `.github/workflows/release.yaml` runs on every tag push and publishes a GitHub Release for it. This document holds the rationale for both; keep it in sync when either workflow changes.
+`.github/workflows/ci.yaml` runs on every push to `main` and on every pull request targeting it, and is the standing gate for the branch; `.github/workflows/release.yaml` runs on every tag push and publishes a GitHub Release for it. This document holds the rationale for both; keep it in sync when either workflow changes.
 
 ## ci.yaml
 
@@ -12,7 +12,7 @@
 | `lint` | golangci-lint v2.15.0 with the repo's `.golangci.yml` | always |
 | `integration-tests` | `go test -tags=integration ./...` against the live HostUp API | after `test`; the suite self-skips when `HOSTUP_API_TOKEN` is not set |
 
-The integration job is not gated, because the `secrets` context cannot be referenced in job-level or step-level `if` expressions (job-level: "Unrecognized named-value: 'secrets'"). The token reaches the suite only through the step's `env:` block, and every tagged test calls `t.Skip()` when it is empty — so without the secret the job is green, with all 14 tests skipped, and it gates nothing.
+The integration job is not gated, because the `secrets` context cannot be referenced in job-level or step-level `if` expressions (job-level: "Unrecognized named-value: 'secrets'"). The token reaches the suite only through the step's `env:` block, and every tagged test calls `t.Skip()` when it is empty — so without the secret the job is green, with all 14 tests skipped, and it gates nothing. The same holds for pull requests from forks, which never receive repository secrets.
 
 ### Configuration choices
 
